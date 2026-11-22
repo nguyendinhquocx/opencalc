@@ -24,6 +24,8 @@ The server reads and writes files **only under the directories given with
 `--root`** (repeat the flag for several). Every path is canonicalised — `..`
 and symlinks resolved by the operating system — and refused if the result is
 outside every root. A relative path is taken relative to the first root.
+`create_workbook` creates in that first root and writes a host-compatible
+`<id>.json` sidecar beside `<id>.xlsx`; it does not add network access.
 **With no `--root`, every file tool refuses.**
 
 Other bounds: files larger than the engine's open limit are refused
@@ -34,6 +36,7 @@ read or write; at most 16 workbooks open at once.
 
 | Tool | Does |
 |---|---|
+| `create_workbook` | Create a blank `.xlsx` in the first allowed root, write the host-compatible `.json` catalog sidecar, and return an open handle. With `--root` pointed at Sheet's `data/`, it appears in Recent Sheets. |
 | `open_workbook` | Open `.xlsx`/`.xlsm`/`.ods`/`.csv`/`.tsv`/`.psv`; returns a handle, the sheets, and the import compatibility report |
 | `list_sheets` | Names, used ranges, visibility, protection |
 | `read_range` | Values, formulas, or both (with display text) for an A1 range |

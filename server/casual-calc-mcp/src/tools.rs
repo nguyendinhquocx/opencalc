@@ -94,6 +94,7 @@ impl Tools {
     pub fn call(&mut self, name: &str, args: &Value) -> Call {
         let result = match name {
             "open_workbook" => self.open_workbook(args),
+            "create_workbook" => self.create_workbook(args),
             "list_sheets" => self.list_sheets(args),
             "read_range" => self.read_range(args),
             "write_cells" => self.write_cells(args),
@@ -132,6 +133,19 @@ impl Tools {
                     "additionalProperties": false
                 },
                 "annotations": { "readOnlyHint": true, "openWorldHint": false }
+            },
+            {
+                "name": "create_workbook",
+                "title": "Create a workbook",
+                "description": "Create a new blank .xlsx workbook in the first allowed --root and return an open handle. The workbook is registered with the host-compatible <id>.json metadata sidecar, so when --root is the Sheet data directory it appears in the owner's Recent Sheets. No network access is used.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string", "description": "Visible workbook title; .xlsx is added if omitted. Defaults to Untitled.xlsx." }
+                    },
+                    "additionalProperties": false
+                },
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
             },
             {
                 "name": "list_sheets",
@@ -267,6 +281,93 @@ impl Tools {
     // -----------------------------------------------------------------------
     // open / list / close
     // -----------------------------------------------------------------------
+
+    /// Create a blank workbook and register it in the host's sidecar catalog.
+    ///
+    /// The only write target is the first existing, canonical `--root` — the
+    /// same root `open_workbook` and `save` already enforce. The `.xlsx` holds
+    /// the workbook; the adjacent `.json` uses the host's exact `{id,title}`
+    /// metadata schema, so UI and MCP refer to one document rather than two
+    /// files with coincidentally similar names.
+    fn create_workbook(&mut self, args: &Value) -> ToolResult {
+        if self.books.len() >= MAX_HANDLES {
+            return Err(format!(
+                "{MAX_HANDLES} workbooks are already open; close one before creating another"
+            ));
+        }
+        let mut title = opt_str(args, "title")?
+            .unwrap_or("Untitled.xlsx")
+            .trim()
+            .to_owned();
+        if title.is_empty() || title.len() > 240 || title.chars().any(char::is_control) {
+            return Err("title must be 1..=240 bytes and contain no control characters".to_owned());
+        }
+        if !title.to_ascii_lowercase().ends_with(".xlsx") {
+            title.push_str(".xlsx");
+        }
+        let root =
+            self.sandbox.roots().first().ok_or_else(|| {
+                "no file access: the server was started without --root".to_owned()
+            })?;
+
+        // A random 128-bit id avoids collisions without making the visible
+        // workbook title a path component. The title stays in metadata and is
+        // rendered as text by the host UI.
+        let mut chosen = None;
+        for _ in 0..8 {
+            let id = random_document_id()?;
+            let workbook = root.join(format!("{id}.xlsx"));
+            let metadata = root.join(format!("{id}.json"));
+            if !workbook.exists() && !metadata.exists() {
+                chosen = Some((id, workbook, metadata));
+                break;
+            }
+        }
+        let (id, workbook, metadata) = chosen
+            .ok_or_else(|| "could not allocate a unique workbook id; try again".to_owned())?;
+        let workbook = self
+            .sandbox
+            .resolve_for_write(&workbook.display().to_string())
+            .map_err(|e| e.to_string())?;
+        let metadata = self
+            .sandbox
+            .resolve_for_write(&metadata.display().to_string())
+            .map_err(|e| e.to_string())?;
+
+        let session = WorkbookSession::with_sheet();
+        let bytes = session
+            .save()
+            .map_err(|e| format!("could not create workbook: {e}"))?;
+        write_atomically(&workbook, &bytes)
+            .map_err(|e| format!("could not write {}: {e}", workbook.display()))?;
+        let sidecar = json!({ "id": id, "title": title });
+        if let Err(why) =
+            write_atomically(&metadata, &serde_json::to_vec(&sidecar).unwrap_or_default())
+        {
+            let _ = std::fs::remove_file(&workbook);
+            return Err(format!("could not register the workbook: {why}"));
+        }
+
+        let handle = format!("wb{}", self.next_handle);
+        self.next_handle += 1;
+        let sheets = sheets_json(&session);
+        self.books.insert(
+            handle.clone(),
+            Book {
+                session,
+                path: workbook.clone(),
+                format: parse_format("xlsx")?,
+            },
+        );
+        Ok(json!({
+            "handle": handle,
+            "id": id,
+            "title": title,
+            "path": workbook.display().to_string(),
+            "format": "xlsx",
+            "sheets": sheets,
+        }))
+    }
 
     fn open_workbook(&mut self, args: &Value) -> ToolResult {
         let path = str_arg(args, "path")?;
@@ -823,6 +924,19 @@ fn count_arg(args: &Value) -> Result<u32, String> {
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| "`count` must be a positive integer".to_owned()),
     }
+}
+
+/// 128 bits of CSPRNG output encoded as 32 lowercase hex characters.
+fn random_document_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| format!("operating system randomness unavailable: {e}"))?;
+    let mut id = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut id, "{byte:02x}").map_err(|e| e.to_string())?;
+    }
+    Ok(id)
 }
 
 fn parse_format(text: &str) -> Result<SessionFormat, String> {
@@ -1398,6 +1512,77 @@ mod tests {
     fn type_into(s: &mut WorkbookSession, cell: &str, text: &str) {
         let op = s.input_edit(0, a1::parse_cell(cell).unwrap(), text);
         s.edit(op).unwrap();
+    }
+
+    #[test]
+    fn create_workbook_writes_host_catalog_and_returns_an_open_handle() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "casual-calc-mcp-create-workbook-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut tools = Tools::new(Sandbox::new(std::slice::from_ref(&dir)).unwrap());
+
+        let created = done(tools.call("create_workbook", &json!({ "title": "Quarterly plan" })))
+            .expect("create_workbook should succeed");
+        let id = created["id"].as_str().unwrap();
+        let title = created["title"].as_str().unwrap();
+        let handle = created["handle"].as_str().unwrap();
+        let path = std::path::PathBuf::from(created["path"].as_str().unwrap());
+        assert_eq!(title, "Quarterly plan.xlsx");
+        assert!(
+            path.starts_with(dir.canonicalize().unwrap()),
+            "the new workbook escaped the configured root: {}",
+            path.display()
+        );
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(format!("{id}.xlsx").as_str())
+        );
+        assert!(path.is_file(), "the blank workbook was not written");
+
+        let sidecar: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(format!("{id}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(sidecar, json!({ "id": id, "title": title }));
+
+        // The returned handle is live; edits can be made and the ordinary save
+        // path updates the same host catalog entry rather than making a second
+        // agent-only copy.
+        let written = done(tools.call(
+            "write_cells",
+            &json!({ "handle": handle, "anchor": "A1", "values": [["=1+2"]] }),
+        ))
+        .unwrap();
+        assert_eq!(written["values"], json!([[3.0]]));
+        let saved = done(tools.call("save", &json!({ "handle": handle }))).unwrap();
+        assert_eq!(saved["path"], path.display().to_string());
+        assert!(saved["bytes"].as_u64().unwrap() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_workbook_refuses_when_no_root_was_configured() {
+        let mut tools = Tools::new(Sandbox::default());
+        let error = done(tools.call("create_workbook", &json!({}))).unwrap_err();
+        assert!(error.contains("without --root"), "{error}");
+    }
+
+    #[test]
+    fn create_workbook_definition_is_bounded_and_non_networked() {
+        let definition = Tools::definitions();
+        let create = definition
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "create_workbook")
+            .expect("create_workbook missing from tools/list");
+        assert_eq!(create["annotations"]["openWorldHint"], false);
+        assert_eq!(create["annotations"]["destructiveHint"], false);
+        assert_eq!(create["inputSchema"]["additionalProperties"], false);
     }
 
     #[test]

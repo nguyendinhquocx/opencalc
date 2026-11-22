@@ -3,7 +3,8 @@
      page only fetches a token and hands it to `collaborate()`. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OpenCalc</title>
+<title>Sheet</title>
+<link rel="icon" type="image/svg+xml" href="/editor/icons/table.svg">
 <style>
   :root { color-scheme: light dark; }
   html, body { height: 100%; margin: 0; font: 14px system-ui, sans-serif; }
@@ -52,11 +53,15 @@
 </dialog>
 
 <dialog id="sharebox">
-  <strong>Anyone with this link can edit</strong>
+  <strong>Chia sẻ tài liệu này</strong>
   <input id="link" readonly>
+  <p class="note" id="share-warning">Ai có liên kết đều có thể mở theo quyền được cấp — hãy gửi đúng người.</p>
+  <p class="note" id="share-note" role="status" aria-live="polite"></p>
   <div style="display:flex;gap:.5rem;justify-content:flex-end">
+    <button id="revoke">Thu hồi</button>
+    <button id="rotate">Làm mới liên kết</button>
     <button id="copy" class="primary">Copy</button>
-    <button id="close">Close</button>
+    <button id="close">Đóng</button>
   </div>
 </dialog>
 
@@ -110,6 +115,16 @@
   }
   document.getElementById("title").textContent = session.title;
 
+  // Role-aware header (docs/104 matrix): an action a role cannot use is
+  // *hidden*, not rendered disabled — a disabled Share button tells a guest
+  // there is something to share, which is exactly the affordance they must
+  // not see.
+  const isOwner = session.isOwner === true;
+  const canDownload = isOwner || session.role === "edit";
+  if (!isOwner) document.getElementById("share").remove();
+  if (!canDownload) document.getElementById("download").remove();
+  if (!isOwner) document.getElementById("history").remove();
+
   // The editor is loaded in an iframe so this page can keep its own chrome
   // without forking the editor's HTML — the same way a host embeds it.
   const frame = document.getElementById("frame");
@@ -126,15 +141,25 @@
   // (`UX-EMBED-02`), and it is the right answer — this host owns the
   // document. Named rather than inherited: a shipped product should not
   // change behaviour because a default moved underneath it.
-  frame.src = "/editor/editor.html?mode=embedded&fonts=/api/fonts&hide=header";
+  frame.src = "/editor/editor.html?mode=embedded&fonts=/api/fonts&hide=header&brand=Sheet";
   frame.addEventListener("load", async () => {
     const win = frame.contentWindow;
-    // Wait for the engine, which the editor signals by writing its version into
-    // the status line — the same readiness signal the browser tests use.
+    // The editor's readiness contract is `#tb-status[data-engine]`, not its
+    // visible text. The visible text is intentionally empty in compact chrome;
+    // waiting for the old "engine vN" label meant this host never called
+    // collaborate(), leaving every document at "connecting…" (`SHEET-06`).
+    let engineReady = false;
     for (let i = 0; i < 300; i++) {
-      const el = win.document.getElementById("tb-status");
-      if (el && /^engine v\d/.test(el.textContent || "")) break;
+      const version = win.document.getElementById("tb-status")?.dataset.engine;
+      if (version && /^\d/.test(version)) {
+        engineReady = true;
+        break;
+      }
       await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!engineReady) {
+      status.textContent = "editor did not load";
+      return;
     }
     // The editor publishes its own module for exactly this: a parent frame
     // cannot import into the iframe's realm, and could not name the
@@ -171,17 +196,68 @@
     });
   });
 
+  // --- Share (owner): mint a grant, show the fragment link ----------------
+  //
+  // The link's token travels in the **fragment**, so it never reaches any
+  // server or access log (ADR-032). Minting again ("rotate") kills the old
+  // link; revoke deletes the grant — new connections are refused from that
+  // moment, while an already-open socket ends when it disconnects, which the
+  // note in the dialog says plainly.
   const box = document.getElementById("sharebox");
-  document.getElementById("share").addEventListener("click", () => {
-    document.getElementById("link").value = location.href;
-    box.showModal();
-  });
+  const linkEl = document.getElementById("link");
+  const shareNote = document.getElementById("share-note");
+  async function mintLink() {
+    const r = await fetch(`/api/documents/${id}/share`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ role: "edit" }),
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    const { token } = await r.json();
+    return `${location.origin}/share#t=${token}`;
+  }
+  const shareButton = document.getElementById("share");
+  if (shareButton) {
+    shareButton.addEventListener("click", async () => {
+      shareNote.textContent = "";
+      try {
+        linkEl.value = await mintLink();
+      } catch {
+        shareNote.textContent = "Không tạo được liên kết. Thử lại.";
+        linkEl.value = "";
+      }
+      box.showModal();
+    });
+  }
   document.getElementById("copy").addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(location.href); } catch {}
-    document.getElementById("copy").textContent = "Copied";
+    if (!linkEl.value) return;
+    try { await navigator.clipboard.writeText(linkEl.value); } catch {}
+    document.getElementById("copy").textContent = "Đã copy";
+    setTimeout(() => { document.getElementById("copy").textContent = "Copy"; }, 1500);
+  });
+  document.getElementById("rotate").addEventListener("click", async () => {
+    try {
+      linkEl.value = await mintLink();
+      shareNote.textContent = "Liên kết mới đã tạo. Liên kết cũ không còn dùng được.";
+    } catch {
+      shareNote.textContent = "Không làm mới được liên kết. Thử lại.";
+    }
+  });
+  document.getElementById("revoke").addEventListener("click", async () => {
+    try {
+      const r = await fetch(`/api/documents/${id}/share/revoke`, { method: "POST" });
+      if (!r.ok) throw new Error(String(r.status));
+      linkEl.value = "";
+      shareNote.textContent = "Đã thu hồi. Kết nối mới sẽ bị chặn; phiên đang mở kết thúc khi ngắt kết nối.";
+    } catch {
+      shareNote.textContent = "Không thu hồi được. Thử lại.";
+    }
   });
   document.getElementById("close").addEventListener("click", () => box.close());
-  document.getElementById("download").addEventListener("click", () => {
+  // Removed for roles without the action (docs/104): a guest `view` has no
+  // download button at all, so the listener attaches only when it exists.
+  const downloadButton = document.getElementById("download");
+  if (downloadButton) downloadButton.addEventListener("click", () => {
     // Downloads what the collaboration server has saved back, which is why the
     // callback matters: without it this is the file as it was uploaded.
     location.href = `/api/documents/${id}/download`;
@@ -260,6 +336,7 @@
     }
   }
 
-  document.getElementById("history").addEventListener("click", showHistory);
+  const historyButton = document.getElementById("history");
+  if (historyButton) historyButton.addEventListener("click", showHistory);
   document.getElementById("history-close").addEventListener("click", () => historyBox.close());
 </script>

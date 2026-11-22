@@ -28,6 +28,7 @@ over an SDK call, so an agent and a person get the same answers.
 
 | Tool | Does | Returns |
 |---|---|---|
+| `create_workbook` | Create a blank host-compatible `.xlsx` + `{id,title}` `.json` sidecar in the first allowed root; no network path | open handle, generated document id/title/path |
 | `open_workbook` | Open a file under an allowed root (xlsx, xlsm, ods, csv/tsv) | handle, sheets with used ranges, the **import compatibility report** |
 | `list_sheets` | Sheets, sizes, hidden/protected state | |
 | `read_range` | Values, formulas, or both, for an A1 range | a bounded grid; truncation is stated, never silent |
@@ -68,7 +69,7 @@ convert a file into something poorer without being told what was lost.
 
 | Row | Scope | Gate |
 |---|---|---|
-| `AGENT-01` | MCP server (stdio, JSON-RPC 2.0) with the tools above, roots and bounds | An end-to-end test drives a real MCP session: open → read → write a formula → evaluate → save; a path outside the roots is refused; the reports are returned |
+| `AGENT-01` | MCP server (stdio, JSON-RPC 2.0) with the tools above, roots and bounds | An end-to-end test drives a real MCP session: open/create → read → write a formula → evaluate → save; a path outside the roots is refused; the reports are returned. `create_workbook` shares the host catalog when the allowed root is the host store. |
 | `AGENT-02` | CLI over the same tools (`opencalc-agent read book.xlsx A1:C10`, `write`, `eval`, `convert`) | Each subcommand tested against a fixture |
 | `AGENT-03` | Live: the tools against an open document through the collaboration server | Two-participant test: an agent's edit converges in a browser, shows in presence, and undoes in one step |
 | `AGENT-04` | Editor command parity: `run` accepts any command id from the registry that has an engine-level meaning | Every registry command classified as engine / UI-only; the engine ones callable |

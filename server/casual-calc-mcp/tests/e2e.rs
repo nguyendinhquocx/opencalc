@@ -181,6 +181,7 @@ fn an_agent_opens_reads_writes_evaluates_and_saves_a_workbook() {
         names,
         [
             "close",
+            "create_workbook",
             "evaluate",
             "list_sheets",
             "open_workbook",
@@ -381,6 +382,38 @@ fn an_agent_opens_reads_writes_evaluates_and_saves_a_workbook() {
     s.ok("close", json!({ "handle": wb2 }));
 
     s.finish();
+}
+
+#[test]
+fn an_agent_can_create_a_host_registered_workbook_over_mcp() {
+    let root = Scratch::new("create-root");
+    let mut server = Session::spawn(&["--root", root.0.to_str().unwrap()]);
+    server.initialize();
+
+    let created = server.ok("create_workbook", json!({ "title": "Agent Plan" }));
+    let id = created["id"].as_str().unwrap();
+    let title = created["title"].as_str().unwrap();
+    let handle = created["handle"].as_str().unwrap();
+    assert_eq!(title, "Agent Plan.xlsx");
+
+    let workbook = root.0.join(format!("{id}.xlsx"));
+    let sidecar = root.0.join(format!("{id}.json"));
+    assert!(workbook.is_file());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&sidecar).unwrap()).unwrap(),
+        json!({ "id": id, "title": title })
+    );
+
+    server.ok(
+        "write_cells",
+        json!({ "handle": handle, "anchor": "A1", "values": [["=1+2"]] }),
+    );
+    server.ok("save", json!({ "handle": handle }));
+    let reopened = server.ok(
+        "open_workbook",
+        json!({ "path": workbook.to_str().unwrap() }),
+    );
+    assert_eq!(reopened["sheets"][0]["name"], "Sheet1");
 }
 
 #[test]

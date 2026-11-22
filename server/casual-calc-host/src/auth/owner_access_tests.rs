@@ -313,13 +313,21 @@ async fn owner_access_admin_page_and_apis_require_a_session() {
     let state = get(app.clone(), "/api/admin/state", None).await;
     assert_eq!(state.status(), StatusCode::UNAUTHORIZED);
     let settings = post_json(
-        app,
+        app.clone(),
         "/api/admin/settings",
         None,
         r#"{"collab_ws":"ws://x/collab","allow_uploads":true,"banner":""}"#,
     )
     .await;
     assert_eq!(settings.status(), StatusCode::UNAUTHORIZED);
+
+    // The owner session is sufficient by default. A legacy admin token is
+    // only an additional layer when explicitly configured.
+    let owner_cookie = login(&app, SECRET, &[]).await.unwrap();
+    let page = get(app.clone(), "/admin", Some(&owner_cookie)).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let state = get(app, "/api/admin/state", Some(&owner_cookie)).await;
+    assert_eq!(state.status(), StatusCode::OK);
 }
 
 /// **A set admin token is a second lock on the same door, not a bypass.**
@@ -484,6 +492,22 @@ async fn owner_access_logout_ends_the_session() {
         body.contains("owner-login"),
         "a logged-out session still sees the home: {body}"
     );
+}
+
+/// **The limiter trusts the proxy's overwritten X-Real-IP, not spoofable XFF.**
+#[test]
+fn owner_access_rate_limit_ignores_spoofed_forwarded_for() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-real-ip", "203.0.113.10".parse().unwrap());
+    headers.insert(
+        "x-forwarded-for",
+        "198.51.100.99, 203.0.113.10".parse().unwrap(),
+    );
+    assert_eq!(client_key(&headers, None), "203.0.113.10");
+
+    let mut no_proxy = axum::http::HeaderMap::new();
+    no_proxy.insert("x-forwarded-for", "198.51.100.99".parse().unwrap());
+    assert_eq!(client_key(&no_proxy, None), "direct");
 }
 
 /// **`/healthz` stays public and says nothing about documents.**

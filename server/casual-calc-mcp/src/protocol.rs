@@ -61,12 +61,7 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
-const INSTRUCTIONS: &str = "OpenCalc spreadsheet tools. Open a workbook with open_workbook \
-(paths must be inside the server's allowed roots), then use the returned handle with the other \
-tools. Addresses are A1 (B7, A1:C10, Sheet2!A1:B3). write_cells reads strings exactly as a \
-person typing into Excel would ('=SUM(A1:A3)' is a formula, '50%' a percentage, a leading \
-apostrophe forces text). Nothing is written to disk until save; save returns what the chosen \
-format cannot keep.";
+const INSTRUCTIONS: &str = "OpenCalc spreadsheet tools. Use create_workbook to start a blank host-registered .xlsx in the first allowed root, or open_workbook for an existing file (paths must be inside allowed roots), then use the returned handle with the other tools. Addresses are A1 (B7, A1:C10, Sheet2!A1:B3). write_cells reads strings exactly as a person typing into Excel would ('=SUM(A1:A3)' is a formula, '50%' a percentage, a leading apostrophe forces text). create_workbook writes its blank workbook and host-compatible metadata sidecar immediately; edits to it are not persisted until save. save returns what the chosen format cannot keep.";
 
 /// One MCP server session.
 #[derive(Debug)]

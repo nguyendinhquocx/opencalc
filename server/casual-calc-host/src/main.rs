@@ -38,6 +38,7 @@ use casual_calc_model::{Id, Sheet, SheetId, Workbook};
 use serde::{Deserialize, Serialize};
 
 mod auth;
+mod share;
 
 #[derive(Deserialize)]
 struct RenameDoc {
@@ -349,6 +350,11 @@ async fn scan_integrity(config: &Config) -> Integrity {
             // A `.part` is a write that did not finish. It is named for the
             // target, so it says which document was being written.
             Some((stem, "part")) => found.unfinished.push(stem.to_owned()),
+            // A `.private` sidecar is a share grant (ADR-032): neither a
+            // document nor garbage, and invisible to this report on purpose.
+            // Naming it here — in the ignored branch, with the reason — is
+            // what stops a future reader "fixing" the scan into flagging it.
+            Some((_, "private")) => {}
             _ => {}
         }
     }
@@ -508,7 +514,7 @@ fn temp_beside(path: &std::path::Path) -> std::path::PathBuf {
 ///
 /// If the temporary file cannot be written or the rename fails. The original is
 /// untouched in both cases.
-async fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) async fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temp_beside(path);
     tokio::fs::write(&tmp, bytes).await?;
     match tokio::fs::rename(&tmp, path).await {
@@ -538,6 +544,106 @@ fn blank_xlsx(title: &str) -> Vec<u8> {
 #[derive(Deserialize)]
 struct NewDoc {
     title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DocumentListQuery {
+    /// Optional case-insensitive title/id search. The list itself never
+    /// contains filesystem paths or grant state.
+    q: Option<String>,
+    /// Page size, clamped to 1..=50 so a caller cannot turn the endpoint into
+    /// an unbounded metadata dump.
+    limit: Option<usize>,
+    /// Offset into the sorted result, for an explicit "more" path.
+    offset: Option<usize>,
+}
+
+/// A recent sheet entry as exposed to the owner UI.
+#[derive(Serialize)]
+struct RecentDocument {
+    id: String,
+    title: String,
+    last_modified: u64,
+}
+
+/// Owner-only recent list, sorted by the actual workbook's modification time.
+///
+/// The metadata sidecar alone does not make a document valid: list only a
+/// well-formed `<id>.json` beside a real `<id>.xlsx`, where both ids agree.
+/// `.versions`, `.part`, `.private`, `settings.json` and malformed/orphan
+/// files are deliberately invisible.
+async fn list_documents(
+    State(config): State<Arc<Config>>,
+    Query(query): Query<DocumentListQuery>,
+) -> Response {
+    let Ok(mut entries) = tokio::fs::read_dir(&config.store).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let needle = query.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let mut documents = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(id_from_name) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if id_from_name == "settings" {
+            continue;
+        }
+        let Ok(bytes) = tokio::fs::read(entry.path()).await else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_slice::<DocumentMeta>(&bytes) else {
+            continue;
+        };
+        if meta.id != id_from_name || doc_path(&config, &meta.id).is_none() {
+            continue;
+        }
+        let Some(workbook) = doc_path(&config, &meta.id) else {
+            continue;
+        };
+        let Ok(workbook_meta) = tokio::fs::metadata(&workbook).await else {
+            continue;
+        };
+        if !workbook_meta.is_file() {
+            continue;
+        }
+        if !needle.is_empty()
+            && !meta.title.to_lowercase().contains(&needle)
+            && !meta.id.to_lowercase().contains(&needle)
+        {
+            continue;
+        }
+        let last_modified = workbook_meta
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        documents.push(RecentDocument {
+            id: meta.id,
+            title: meta.title,
+            last_modified,
+        });
+    }
+    documents.sort_by(|a, b| {
+        b.last_modified
+            .cmp(&a.last_modified)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let total = documents.len();
+    let limit = query.limit.unwrap_or(10).clamp(1, 50);
+    let offset = query.offset.unwrap_or(0).min(total);
+    let page: Vec<_> = documents.into_iter().skip(offset).take(limit).collect();
+    Json(serde_json::json!({
+        "documents": page,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset.saturating_add(limit) < total,
+    }))
+    .into_response()
 }
 
 /// Create a document and return where to open it.
@@ -820,7 +926,23 @@ async fn version_restore(
 }
 
 /// Download whatever has been saved.
-async fn download(State(config): State<Arc<Config>>, Path(id): Path<String>) -> impl IntoResponse {
+///
+/// Evidence-based rather than owner-gated, on purpose: an `edit` guest may
+/// take the current file home (the OQ7 default), a `view` guest may not, and
+/// this is the one route where the difference is a decision rather than a
+/// blanket rule.
+async fn download(
+    State(config): State<Arc<Config>>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    match auth::evidence(&config, &headers).await {
+        Some(auth::Evidence::Owner) => {}
+        Some(auth::Evidence::Guest { document, role })
+            if document == id && role == share::ROLE_EDIT => {}
+        Some(_) => return crate::auth::unauthorized(),
+        None => return crate::auth::unauthorized(),
+    }
     let (Some(path), Some(meta)) = (doc_path(&config, &id), load_meta(&config, &id).await) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -846,7 +968,9 @@ async fn download(State(config): State<Arc<Config>>, Path(id): Path<String>) -> 
 #[derive(Deserialize)]
 struct Joining {
     name: Option<String>,
-    view: Option<String>,
+    // `view` is gone (ADR-032): the role comes from the owner session or the
+    // exchanged grant, never from a query parameter the client chooses. A
+    // stale `?view=1` in an old link is simply ignored.
 }
 
 /// Where the *browser* should open its collaboration socket.
@@ -915,27 +1039,51 @@ fn collab_endpoint(config: &Config, headers: &axum::http::HeaderMap) -> String {
 }
 
 /// What the editor page asks for: a token and where to use it.
+///
+/// The role comes from the **evidence**, never from a query parameter: an
+/// owner mints `edit`, an exchanged guest mints the role their grant was
+/// stored with, and the old `?view=1` client-chosen downgrade is gone — a
+/// client choosing its own access is exactly the request ADR-032 removes.
+/// The refusal for wrong/absent evidence is the same generic body, so a
+/// wrong-document grant reads exactly like no grant at all.
 async fn session(
     State(config): State<Arc<Config>>,
     Path(id): Path<String>,
     Query(joining): Query<Joining>,
     headers: axum::http::HeaderMap,
-) -> impl IntoResponse {
+) -> Response {
+    let evidence = auth::evidence(&config, &headers).await;
+    let is_owner = matches!(evidence, Some(auth::Evidence::Owner));
+    // `&'static str` on purpose: the two roles are protocol vocabulary, and
+    // minting wants the static form. Anything else the store might say — a
+    // corrupt sidecar's "admin" — lands here as `view`, the lesser grant,
+    // never as something new.
+    let access: &'static str = match evidence {
+        Some(auth::Evidence::Owner) => share::ROLE_EDIT,
+        Some(auth::Evidence::Guest { document, role }) if document == id => {
+            if role == share::ROLE_EDIT {
+                share::ROLE_EDIT
+            } else {
+                share::ROLE_VIEW
+            }
+        }
+        _ => return crate::auth::unauthorized(),
+    };
     let Some(meta) = load_meta(&config, &id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let access = if joining.view.is_some() {
-        "view"
-    } else {
-        "edit"
-    };
     let name = joining.name.unwrap_or_else(|| "Guest".to_owned());
+    // `isOwner` drives the shell's UI hints (Share/History are owner-only);
+    // the *role* is what the engine enforces. A client can lie about either,
+    // which is why neither is security — both are display.
     Json(serde_json::json!({
         "token": mint(&config, &meta, &name, access),
         "document": meta.id,
         "title": meta.title,
         "collab": collab_endpoint(&config, &headers),
-        "editable": access == "edit",
+        "editable": access == share::ROLE_EDIT,
+        "role": access,
+        "isOwner": is_owner,
     }))
     .into_response()
 }
@@ -947,13 +1095,16 @@ async fn session(
 /// once and then explains, and "it was only a demo" is not a thing anybody says
 /// afterwards.
 fn admin_ok(config: &Config, headers: &axum::http::HeaderMap) -> bool {
-    let Some(expected) = config.admin_token.as_deref() else {
-        return false;
-    };
-    headers
-        .get("x-admin-token")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|got| got == expected)
+    // The owner session is the primary gate (enforced by the shared router
+    // layer). Keep the old optional admin token as an explicit second factor
+    // for deployments that already configured it; unset means the owner
+    // session alone is sufficient, not that the owner is locked out.
+    config.admin_token.as_deref().is_none_or(|expected| {
+        headers
+            .get("x-admin-token")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|got| got == expected)
+    })
 }
 
 /// Everything an operator can see: what is running, what is stored, and every
@@ -1075,13 +1226,15 @@ async fn admin_page() -> Html<&'static str> {
 }
 
 async fn index(State(config): State<Arc<Config>>, headers: axum::http::HeaderMap) -> Response {
-    // The gate and the home are the same URL: a request with a live session
-    // sees the workspace, one without sees the login form — and never both,
-    // so nothing about the workspace leaks to an unauthenticated reader.
-    if auth::evidence(&config, &headers).is_some() {
-        Html(include_str!("index.html")).into_response()
-    } else {
-        Html(include_str!("login.html")).into_response()
+    // The gate and the home are the same URL. An owner sees the workspace, an
+    // outsider sees the login form, and a *guest* is denied — guest access is
+    // only for the one document in the grant, never for the owner home.
+    match auth::evidence(&config, &headers).await {
+        Some(auth::Evidence::Owner) => Html(include_str!("index.html")).into_response(),
+        Some(auth::Evidence::Guest { .. }) => {
+            (StatusCode::FORBIDDEN, Html(DENIED_HTML)).into_response()
+        }
+        None => Html(include_str!("login.html")).into_response(),
     }
 }
 
@@ -1105,12 +1258,15 @@ async fn open_doc(
     headers: axum::http::HeaderMap,
 ) -> Response {
     // The document id in the URL is an *address*, not a capability (ADR-032).
-    // Without evidence the shell is refused before it is served — the demo's
-    // "anyone with the link to the id opens it" is exactly the hole.
-    let _ = &id;
-    match auth::evidence(&config, &headers) {
-        Some(_) => Html(include_str!("document.html")).into_response(),
-        None => (StatusCode::FORBIDDEN, Html(DENIED_HTML)).into_response(),
+    // The owner always passes; a guest passes only for the document their
+    // grant names — a grant for another document reads exactly like no grant,
+    // because the difference between them is one directory entry.
+    match auth::evidence(&config, &headers).await {
+        Some(auth::Evidence::Owner) => Html(include_str!("document.html")).into_response(),
+        Some(auth::Evidence::Guest { document, .. }) if document == id => {
+            Html(include_str!("document.html")).into_response()
+        }
+        _ => (StatusCode::FORBIDDEN, Html(DENIED_HTML)).into_response(),
     }
 }
 
@@ -1298,13 +1454,20 @@ async fn main() {
 /// check lives in the layer, not in each handler's first three lines.
 fn build_router(config: Arc<Config>) -> Router {
     let owner_router = Router::new()
-        .route("/api/documents", post(create))
+        .route("/api/documents", get(list_documents).post(create))
         .route(
             "/api/upload",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(config.max_upload)),
         )
         .route("/api/documents/{id}/rename", post(rename))
-        .route("/api/documents/{id}/download", get(download))
+        .route(
+            "/api/documents/{id}/share",
+            post(share::share_create).get(share::share_state),
+        )
+        .route(
+            "/api/documents/{id}/share/revoke",
+            post(share::share_revoke),
+        )
         // History lives on the host because storage does. The collaboration
         // server is deliberately not a file store (docs/57), and a WOPI
         // deployment already has its own versioning — this is for the SDK and
@@ -1315,7 +1478,6 @@ fn build_router(config: Arc<Config>) -> Router {
             "/api/documents/{id}/versions/{at}/restore",
             post(version_restore),
         )
-        .route("/api/documents/{id}/session", get(session))
         .route("/admin", get(admin_page))
         .route("/api/admin/state", get(admin_state))
         .route("/api/admin/settings", post(admin_update))
@@ -1328,7 +1490,13 @@ fn build_router(config: Arc<Config>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/d/{id}", get(open_doc))
+        // Evidence-gated, not owner-gated: these three are where a guest is
+        // somebody, and where the role matrix in docs/104 actually lives.
+        .route("/api/documents/{id}/session", get(session))
+        .route("/api/documents/{id}/download", get(download))
         .route("/owner/login", post(auth::owner_login))
+        .route("/share", get(|| async { Html(share::SHARE_PAGE) }))
+        .route("/share/exchange", post(share::exchange))
         .route("/api/documents/{id}/content", get(content))
         .route("/api/documents/{id}/callback", post(callback))
         .route("/healthz", get(|| async { "ok" }))
@@ -2091,3 +2259,6 @@ mod integrity_tests {
 /// The secrets this server reads, in their file form. See the collaboration
 /// server's `SECRET_FILES` for why these are literal.
 const SECRET_FILES: &[&str] = &["OPENCALC_ADMIN_TOKEN_FILE", "OPENCALC_OWNER_SECRET_FILE"];
+
+#[cfg(test)]
+mod document_list_tests;

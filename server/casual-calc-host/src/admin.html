@@ -1,4 +1,4 @@
-<!-- The admin page. Token-gated, and honest about what it cannot change. -->
+<!-- The admin page. Owner-session gated; optional legacy token may add a second factor. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>OpenCalc — admin</title>
@@ -21,9 +21,9 @@
 
 <h1>OpenCalc admin</h1>
 
-<label><span>Admin token — set as <code>OPENCALC_ADMIN_TOKEN</code>. Without one, this page does nothing.</span>
-  <input id="token" type="password" placeholder="admin token" style="width:22rem">
-  <button id="load">Load</button></label>
+<label><span>Admin token (nếu deployment bật thêm lớp xác thực)</span>
+  <input id="token" type="password" placeholder="Để trống nếu không cấu hình" style="width:22rem"></label>
+<button id="load">Mở quản trị</button>
 
 <div id="body" hidden>
   <h2>Changeable while running</h2>

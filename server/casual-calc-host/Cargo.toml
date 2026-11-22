@@ -22,6 +22,9 @@ jsonwebtoken = "9"
 # a session id is a bearer credential, and its entropy is a security bound,
 # not a convenience (ADR-032).
 getrandom = "0.3"
+# SHA-256 of share-grant tokens in the `.private` sidecars: a leaked store
+# backup must not be a folder of working links (ADR-032).
+sha2 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -30,3 +33,6 @@ workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Cross-boundary regression: an MCP-created `.xlsx` + `.json` must be the
+# same document the owner Recent API lists (SPEC-2026-11-22 Task 4).
+casual-calc-mcp = { path = "../casual-calc-mcp" }

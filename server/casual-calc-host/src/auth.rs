@@ -39,6 +39,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::Config;
+use crate::share::GUEST_COOKIE;
 
 /// The owner session cookie's name. Not `oc_session`: there is also a guest
 /// share cookie, and the names should say which is which.
@@ -114,21 +115,42 @@ impl LoginLimiter {
         let now = Instant::now();
         if let Some(times) = failures.get_mut(key) {
             times.retain(|at| now.duration_since(*at) < LOGIN_WINDOW);
-            times.len() >= LOGIN_MAX_FAILURES
+            let blocked = times.len() >= LOGIN_MAX_FAILURES;
+            if times.is_empty() {
+                failures.remove(key);
+            }
+            blocked
         } else {
             false
         }
     }
 
-    fn record_failure(&self, key: &str) {
+    pub(crate) fn record_failure(&self, key: &str) {
+        const MAX_CLIENT_KEYS: usize = 4096;
         let mut failures = self.failures.write().expect("login limiter poisoned");
-        let times = failures.entry(key.to_owned()).or_default();
-        times.push_back(Instant::now());
         let now = Instant::now();
-        times.retain(|at| now.duration_since(*at) < LOGIN_WINDOW);
+        // Keep the in-memory limiter bounded even when a hostile caller varies
+        // source addresses. Old entries are already irrelevant; if the live
+        // key set is still full, evict the client whose next reset is soonest.
+        failures.retain(|_, times| {
+            times.retain(|at| now.duration_since(*at) < LOGIN_WINDOW);
+            !times.is_empty()
+        });
+        if !failures.contains_key(key)
+            && failures.len() >= MAX_CLIENT_KEYS
+            && let Some(oldest) = failures
+                .iter()
+                .filter_map(|(candidate, times)| times.front().map(|at| (candidate.clone(), *at)))
+                .min_by_key(|(_, at)| *at)
+                .map(|(candidate, _)| candidate)
+        {
+            failures.remove(&oldest);
+        }
+        let times = failures.entry(key.to_owned()).or_default();
+        times.push_back(now);
     }
 
-    fn clear(&self, key: &str) {
+    pub(crate) fn clear(&self, key: &str) {
         self.failures
             .write()
             .expect("login limiter poisoned")
@@ -141,7 +163,7 @@ impl LoginLimiter {
 /// The one place this crate is allowed to say "the OS decides": `getrandom` is
 /// the same primitive every crypto library bottoms out at, and hand-rolling a
 /// generator from a hasher's seeds would turn a documented bound into a hope.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the OS entropy source is always available");
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -183,22 +205,22 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-/// The client key for rate limiting: the first forwarded hop if a proxy sent
-/// one, else the socket's address, else one shared bucket.
+/// The client key for rate limiting: the proxy's `X-Real-IP`, else the socket
+/// address, else one shared bucket.
 ///
-/// Reading it in this order matters — the public proxy is the only client that
-/// reaches the host in the deployed topology, so without the forwarded header
-/// every browser on the internet would share one bucket and one curious child
-/// would lock the owner out.
+/// Do **not** use `X-Forwarded-For`'s first item: nginx appends the caller's
+/// supplied chain, so an attacker can choose that item and rotate the value on
+/// every password guess (`SEC-SHEET-01`). The fixed proxy overwrites
+/// `X-Real-IP` with `$remote_addr`; direct deployments fall back to the actual
+/// socket peer.
 pub fn client_key(headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> String {
-    if let Some(forwarded) = headers
-        .get("x-forwarded-for")
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_owned())
+        .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        return forwarded;
+        return real_ip.to_owned();
     }
     match peer {
         Some(addr) => addr.ip().to_string(),
@@ -255,14 +277,7 @@ pub fn origin_allowed(req: &Request) -> bool {
 /// the connection that earned it, no stricter (a `Secure` cookie over plain
 /// loopback would never be stored and the owner could never log in).
 pub fn owner_cookie(id: &str, secure: bool) -> String {
-    let mut cookie = format!(
-        "{OWNER_COOKIE}={id}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-        OWNER_SESSION_TTL.as_secs()
-    );
-    if secure {
-        cookie.push_str("; Secure");
-    }
-    cookie
+    cookie(OWNER_COOKIE, id, secure)
 }
 
 /// The `Set-Cookie` that forgets an owner session.
@@ -270,7 +285,23 @@ pub fn cleared_owner_cookie() -> String {
     format!("{OWNER_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
 }
 
-fn request_is_secure(headers: &HeaderMap) -> bool {
+/// The `Set-Cookie` that scopes a guest to one exchanged grant.
+pub fn guest_cookie(token: &str, secure: bool) -> String {
+    cookie(GUEST_COOKIE, token, secure)
+}
+
+fn cookie(name: &str, value: &str, secure: bool) -> String {
+    let mut out = format!(
+        "{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+        OWNER_SESSION_TTL.as_secs()
+    );
+    if secure {
+        out.push_str("; Secure");
+    }
+    out
+}
+
+pub(crate) fn request_is_secure(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -295,27 +326,47 @@ pub fn unauthorized() -> Response {
 pub enum Evidence {
     /// A live owner session.
     Owner,
+    /// A guest scoped to one document at one role.
+    Guest {
+        /// The document the grant was minted for.
+        document: String,
+        /// `edit` or `view`, decided by the server when the grant was stored.
+        role: String,
+    },
 }
 
 /// Verify a request's cookies and return what it may do.
 ///
-/// This is the one function both the guard and the handler-level extractors
-/// call, so "is this allowed" has exactly one answer and no second, driftier
-/// copy of it anywhere in the router.
-pub fn evidence(config: &Config, headers: &HeaderMap) -> Option<Evidence> {
-    let id = cookie_value(headers, OWNER_COOKIE)?;
-    if config.owner_sessions.verify(&id) {
+/// Owner comes from the session table; a guest comes from the exchanged share
+/// cookie, re-checked against the grant store on **every** request — so a
+/// revoke or rotate takes effect on the next request without any cache to
+/// invalidate. This is the one function both the guard and the handler-level
+/// checks call, so "is this allowed" has exactly one answer and no second,
+/// driftier copy of it anywhere in the router.
+pub(crate) async fn evidence(config: &Config, headers: &HeaderMap) -> Option<Evidence> {
+    if let Some(id) = cookie_value(headers, OWNER_COOKIE)
+        && config.owner_sessions.verify(&id)
+    {
         return Some(Evidence::Owner);
+    }
+    if let Some(token) = cookie_value(headers, GUEST_COOKIE)
+        && let Some((document, grant)) = crate::share::find_grant(config, &token).await
+    {
+        return Some(Evidence::Guest {
+            document,
+            role: grant.role,
+        });
     }
     None
 }
 
-/// Axum middleware: every route it wraps requires the owner's session.
+/// Axum middleware: every route it wraps requires the **owner's** session.
 ///
-/// Mutating requests additionally pass the origin check. The refusal here is
-/// deliberately indistinguishable from the extractor's below — the guard is
-/// the layer, the extractor is the seam, and a handler served without the
-/// layer is still protected by the seam.
+/// A guest has its own routes (`/d/{id}`, `/session`, `download`), which check
+/// `Evidence` themselves; here a grant is not enough, and mutations
+/// additionally pass the origin check. The refusal here is deliberately
+/// indistinguishable from the extractor's — the guard is the layer, and a
+/// handler served without the layer is still denied at the seam.
 pub async fn owner_guard(
     State(config): State<std::sync::Arc<Config>>,
     req: Request,
@@ -328,7 +379,10 @@ pub async fn owner_guard(
         )
             .into_response();
     }
-    if evidence(&config, req.headers()).is_none() {
+    if !matches!(
+        evidence(&config, req.headers()).await,
+        Some(Evidence::Owner)
+    ) {
         return unauthorized();
     }
     next.run(req).await
@@ -414,7 +468,7 @@ pub async fn owner_logout(
 ) -> Response {
     // The id arrives only when the cookie was live; revoking it makes the
     // table itself forget, not just the browser.
-    if evidence(&config, &headers).is_some()
+    if evidence(&config, &headers).await.is_some()
         && let Some(id) = cookie_value(&headers, OWNER_COOKIE)
     {
         config

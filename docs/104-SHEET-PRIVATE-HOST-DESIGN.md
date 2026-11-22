@@ -36,23 +36,29 @@ The owner session is a random session id in the cookie, checked against an in-me
 rebuilt empty on restart — losing sessions on restart is correct for a single-owner tool, and
 a persistent session store would be a second database to secure. Owner and share-signing
 secrets are **separate keys with separate purposes**: rotating the owner secret invalidates
-owner sessions and nothing else; `OPENCALC_SHARED_SECRET` keeps signing collab JWTs.
+owner sessions and nothing else; `OPENCALC_SHARED_SECRET` keeps signing collab JWTs. The
+legacy `OPENCALC_ADMIN_TOKEN`, when configured, is only an optional second factor; the
+owner session remains the primary admin gate.
 
 ## Route matrix
 
-Two layers, and both must hold — hiding a route at the proxy without a host-side check is
-how the callback stayed reachable in the demo topology, and checking only at the host is how
-an internal route leaks document bytes through a future proxy change.
+Two layers, and both must hold — owner/guest authorization is enforced by the host on every
+role-gated route; internal content/callback endpoints stay off the public proxy and inside the
+compose network. A proxy deny is not a substitute for the host guard on owner routes.
 
 **Layer 1 — internal-only routes, denied at the public proxy, callable only on the compose
 network.** The id is a variable, so the deny is a regex, not a literal:
 
 - `location ~ ^/api/documents/[^/]+/(content|callback)$ { return 404; }`
-- `location ^~ /admin { return 404; }` (the admin page and both admin APIs)
+- `location ^~ /admin { return 404; }`
+- `location ^~ /api/admin { return 404; }` (the APIs have a different prefix)
 
 The collab container still calls `/content` and `/callback` over the internal compose
-network — that traffic never crosses the proxy. These routes are also **still** checked
-host-side: the proxy is topology, not authorization.
+network — that traffic never crosses the proxy. The host service is `expose`d, not
+published; the compose network is the trusted caller boundary because the current
+collab HTTP transport does not carry a separate host-internal credential. Do not add a
+published host port or attach untrusted containers to that network. The proxy rule
+prevents a public request from reaching these internal endpoints.
 
 **Layer 2 — role-gated routes, checked at the host on every request, deny-by-default.**
 
@@ -68,11 +74,11 @@ host-side: the proxy is topology, not authorization.
 | `GET /api/documents/{id}/versions*` + restore | allowed | denied | denied |
 | `/healthz`, static assets, fonts, share bootstrap | public, no metadata | public | public |
 
-Deny-by-default is enforced by **one shared extractor**, not repeated per handler: an
+Deny-by-default is enforced by **one shared router guard**, not repeated per handler: an
 `Access` guard in the spirit of `Access::permits` from
-[72](72-SESSION-ACCESS-CONTROL.md) — a route added tomorrow without attaching a policy is
-refused, not waved through. Each policy answer is derived from the request's evidence (owner
-cookie or grant token) at one place; handlers stay readable.
+[72](72-SESSION-ACCESS-CONTROL.md) — a privileged route added tomorrow without being placed
+behind the owner guard is refused. Guest document routes use the same evidence verifier and
+explicit document/role match; handlers stay readable.
 
 `GET /api/documents/{id}/session` mints the collab JWT **only** for a caller that already
 proved owner session or exchanged a valid grant. The plain document id in a URL is no longer

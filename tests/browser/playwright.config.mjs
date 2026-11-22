@@ -9,6 +9,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,6 +29,9 @@ const COLLAB_PORT = Number(process.env.OPENCALC_COLLAB_PORT ?? 8125);
 /// about, and a gate that makes twenty unrelated tests flaky to make one
 /// possible is a bad trade.
 const EVICT_PORT = Number(process.env.OPENCALC_EVICT_PORT ?? 8126);
+const HOST_PORT = Number(process.env.OPENCALC_HOST_PORT ?? 8127);
+const HOST_STORE = path.join(os.tmpdir(), `opencalc-sheet-smoke-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+const OWNER_SECRET = "browser-smoke-owner-secret";
 const SECRET = process.env.OPENCALC_TEST_SECRET ?? "browser-smoke-only-not-a-deployment-secret";
 
 /// This checkout's `webapp/`, which is the tree the run is supposed to test.
@@ -89,6 +93,7 @@ async function refuseForeignServers() {
     ["OPENCALC_ORIGIN_PORT", ORIGIN_PORT, "the integrator's origin"],
     ["OPENCALC_COLLAB_PORT", COLLAB_PORT, "the collaboration server"],
     ["OPENCALC_EVICT_PORT", EVICT_PORT, "the idle-eviction collaboration server"],
+    ["OPENCALC_HOST_PORT", HOST_PORT, "the Sheet private-host integration server"],
   ];
   const busy = [];
   for (const [envVar, port, role] of ports) {
@@ -111,10 +116,11 @@ async function refuseForeignServers() {
       "",
       "A run that attaches to another checkout's server tests that tree and",
       "passes on code you never wrote (CI-025). Stop the server, or give this",
-      "run four ports nothing else is on — these are only an example:",
+      "run five ports nothing else is on — these are only an example:",
       "",
       `  OPENCALC_SMOKE_PORT=${PORT + 100} OPENCALC_ORIGIN_PORT=${ORIGIN_PORT + 100} \\`,
-      `  OPENCALC_COLLAB_PORT=${COLLAB_PORT + 100} OPENCALC_EVICT_PORT=${EVICT_PORT + 100} npm test`,
+      `  OPENCALC_COLLAB_PORT=${COLLAB_PORT + 100} OPENCALC_EVICT_PORT=${EVICT_PORT + 100} \\`,
+      `  OPENCALC_HOST_PORT=${HOST_PORT + 100} npm test`,
       "",
     ].join("\n"),
   );
@@ -374,6 +380,29 @@ export default defineConfig({
         // empty for half a second is let go, taking its resume keys with it.
         OPENCALC_IDLE_EVICTION_MS: "500",
         RUST_LOG: "casual_calc_collab_server=debug,warn",
+      },
+    },
+    // Sheet's private host, sharing only this throwaway store with the MCP
+    // integration test. It is started from source just like the collab server;
+    // no owner data or repository `data/` directory is mounted here.
+    {
+      command: "cargo run --locked -p casual-calc-host",
+      url: `http://127.0.0.1:${HOST_PORT}/healthz`,
+      reuseExistingServer: false,
+      timeout: 300_000,
+      cwd: "../..",
+      stdout: "ignore",
+      stderr: "pipe",
+      env: {
+        OPENCALC_HOST_BIND: `127.0.0.1:${HOST_PORT}`,
+        OPENCALC_STORE: HOST_STORE,
+        OPENCALC_EDITOR_DIR: WEBAPP,
+        OPENCALC_SHARED_SECRET: SECRET,
+        OPENCALC_OWNER_SECRET: OWNER_SECRET,
+        OPENCALC_AUDIENCE: "opencalc-test",
+        OPENCALC_HOST_INTERNAL: `http://127.0.0.1:${HOST_PORT}`,
+        OPENCALC_COLLAB_WS: `ws://127.0.0.1:${COLLAB_PORT}/collab`,
+        RUST_LOG: "casual_calc_host=debug,warn",
       },
     },
   ],
