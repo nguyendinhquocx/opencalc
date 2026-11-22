@@ -1,0 +1,146 @@
+# 104 — Sheet private host: owner session, share grants, route boundary
+
+**For** SHEET-01. **Status:** Accepted as ADR-032 — the owner's `/implement` run over
+`SPEC-2026-11-22-sheet-private-product.md` adopted this approach as the plan of record.
+
+The host in `server/casual-calc-host` is the reference integrator — deliberately not
+multi-tenant and not authenticated. Sheet is the first product that embeds this host for one
+owner, so the demo's assumptions have to be replaced at exactly four seams: *who may open the
+home*, *what a document URL means*, *what the collaboration server may fetch*, and *what a
+guest arriving with nothing may learn*. Everything else — the token shape, the fetch/callback
+contract, ADR-012's stateless server, ADR-011's server-side OT — stays as it is.
+
+## Identity model
+
+Three principals, and only the first holds a credential:
+
+- **Owner** — one, not an account system. A secret read from `OPENCALC_OWNER_SECRET_FILE`
+  (through `casual-calc-secrets`, so `FOO` + `FOO_FILE` both set is refused, and an empty file
+  is refused rather than treated as unset). `POST /owner/login` compares it and sets a session
+  cookie: `HttpOnly`, `SameSite=Lax`, `Secure` when the request arrived over HTTPS. Wrong
+  secret gets a generic refusal that does not say what was wrong; login attempts are
+  rate-limited per client address. The secret never reaches a query string, a log line or a
+  tracked file.
+- **Guest** — no account, no login. Holds one thing: a **share grant**, a random ≥128-bit
+  token scoped to exactly one document and one role (`edit` default, `view`). The grant is a
+  bearer capability: whoever holds the link has the role until the owner rotates or revokes.
+  The product says this plainly in the share dialog instead of pretending it is an identity.
+- **Agent** — MCP stdio file mode against `--root data`, as today. It receives no owner
+  secret, no grant, no network route; its only coupling to the host is writing
+  host-compatible files into the same store, so agent-created workbooks appear in the owner's
+  recent list. Live agent presence (AGENT-03) stays out of scope.
+- **Outsider** — everything else. Denied, and denied *uniformly*: a request that fails
+  authorization must not reveal whether the document it named exists.
+
+The owner session is a random session id in the cookie, checked against an in-memory table
+rebuilt empty on restart — losing sessions on restart is correct for a single-owner tool, and
+a persistent session store would be a second database to secure. Owner and share-signing
+secrets are **separate keys with separate purposes**: rotating the owner secret invalidates
+owner sessions and nothing else; `OPENCALC_SHARED_SECRET` keeps signing collab JWTs.
+
+## Route matrix
+
+Two layers, and both must hold — hiding a route at the proxy without a host-side check is
+how the callback stayed reachable in the demo topology, and checking only at the host is how
+an internal route leaks document bytes through a future proxy change.
+
+**Layer 1 — internal-only routes, denied at the public proxy, callable only on the compose
+network.** The id is a variable, so the deny is a regex, not a literal:
+
+- `location ~ ^/api/documents/[^/]+/(content|callback)$ { return 404; }`
+- `location ^~ /admin { return 404; }` (the admin page and both admin APIs)
+
+The collab container still calls `/content` and `/callback` over the internal compose
+network — that traffic never crosses the proxy. These routes are also **still** checked
+host-side: the proxy is topology, not authorization.
+
+**Layer 2 — role-gated routes, checked at the host on every request, deny-by-default.**
+
+| Route | Owner session | Valid grant for this doc | Outsider |
+| --- | --- | --- | --- |
+| `/` (home) | allowed | denied | owner gate |
+| `GET /api/documents` (recent list) | allowed | denied | denied |
+| `POST /api/documents` (create) | allowed | denied | denied |
+| `POST /api/upload` | allowed | denied | denied |
+| `GET /d/{id}` (document shell) | allowed | after exchange | denied |
+| `GET /api/documents/{id}/session` | allowed | after exchange | denied |
+| `GET /api/documents/{id}/download` | allowed | `edit` grant (OQ7 default) | denied |
+| `GET /api/documents/{id}/versions*` + restore | allowed | denied | denied |
+| `/healthz`, static assets, fonts, share bootstrap | public, no metadata | public | public |
+
+Deny-by-default is enforced by **one shared extractor**, not repeated per handler: an
+`Access` guard in the spirit of `Access::permits` from
+[72](72-SESSION-ACCESS-CONTROL.md) — a route added tomorrow without attaching a policy is
+refused, not waved through. Each policy answer is derived from the request's evidence (owner
+cookie or grant token) at one place; handlers stay readable.
+
+`GET /api/documents/{id}/session` mints the collab JWT **only** for a caller that already
+proved owner session or exchanged a valid grant. The plain document id in a URL is no longer
+an access grant anywhere: `/d/{id}` without either returns the generic refusal, and old
+id-only links stop working on purpose — keeping them "for compatibility" would re-open
+exactly the hole this closes.
+
+## Grant lifecycle
+
+- **Mint.** Owner action on a document creates one grant: token from the platform CSPRNG
+  (≥128 bits of entropy), bound to document id + role, stored in a private sidecar
+  `<id>.private` inside `data/` next to the workbook. The sidecar is gitignored; the
+  integrity scan and admin listing ignore it deliberately — a `.private` file is a grant
+  state, not a document, and `scan_integrity` must not report it as either metadata or
+  garbage.
+- **Transport.** The share URL carries the token in the **fragment** (`/share#t=...`): a
+  fragment is never sent to the server, so it cannot land in access logs, `Referer` or proxy
+  logs. The share page POSTs it to the host (grant exchange), which sets a scoped session
+  cookie for that one document+role, then the page cleans the fragment from the address bar.
+  No token ever appears in a query string.
+- **Use.** Exchange success opens the document shell; the shell's session request carries the
+  scoped cookie and gets a normal collab JWT with the grant's role — the role is decided by
+  the server from stored grant state, never by a client-supplied `?view` parameter. `edit`
+  behaves as today's co-editing; `view` is the engine-level refusal the collab server already
+  enforces per operation (`claims.permits`). An `edit` grant may download the current file; a
+  `view` grant may not; history/restore are owner-only for everyone.
+- **Rotate.** A new token replaces the old: the old link stops exchanging immediately.
+- **Revoke.** The grant is deleted: exchange and **new** collab sessions are refused
+  immediately. A WebSocket that is already open **stays open until it disconnects** — this is
+  the documented limitation, and it is ADR-012's boundary, not an oversight: the collab
+  server holds no per-document state and cannot be told "kick client X" without growing a
+  protocol and a permission surface this scope deliberately avoids (OQ5 default: no
+  immediate kick). The product must not claim "thu hồi tức thì" — the share dialog says new
+  connections are blocked and existing ones end on disconnect.
+- **Failure modes.** Expired, revoked, wrong-document or malformed grants all get the same
+  generic refusal — no 404-vs-403 distinction that would tell an outsider the document
+  exists. The share page renders a calm "link này không còn hiệu lực" with no document name.
+
+## Session-token separation
+
+`OPENCALC_SHARED_SECRET` (HS256 signing of collab JWTs) stays via env in this local-only
+phase; migrating it to `OPENCALC_SHARED_SECRET_FILE` belongs to the remote phase with
+`.env.example`/gitignore work. `OPENCALC_OWNER_SECRET_FILE` joins the host's literal
+`SECRET_FILES` list so a misspelling is named in the log. Owner sessions are signed with a
+**purpose-derived** key (the owner secret), share exchanges are checked against grant state —
+no key is shared across purposes, so rotating one never silently invalidates the other.
+
+## What this does not change
+
+Formula syntax, workbook semantics, the calc engine, crate/package names, the collab wire
+contract and `PROTOCOL_VERSION`. MCP keeps its stdio/file-root security model. Nothing here
+opens DNS, TLS or a public port; remote exposure waits for the owner's host decision and its
+own gate.
+
+## How it gets verified
+
+- A request without owner session or grant is refused on `/`, list, create, upload, document
+  shell, session, download, versions, restore, admin — and the refusal does not leak document
+  existence (`owner_access_*` host tests).
+- Wrong secret refused generically; repeated attempts hit the rate limit; owner mutations
+  reject cross-origin/CSRF; cookie flags asserted (`owner_access_*`).
+- Proxy config denies content/callback/admin from the public listener while the compose-internal
+  path still works (`docker compose config` stays loopback-bound).
+- A minted grant exchanges once, opens exactly its document, gets its role from the server;
+  rotate/revoke stops exchange and new sessions; revoked and invalid links look identical
+  (`share_grant_*`, `token_*`).
+- `git ls-files` shows no `.private` grant state tracked while workbook `.xlsx`/`.json` stay
+  tracked; a grant sidecar next to a workbook does not break the integrity report.
+- MCP `create_workbook` writes a host-compatible `.xlsx` + `.json` that the owner's recent
+  list returns; the list ignores `.versions`/`.part`/`.private` (`document_list_*`,
+  `create_workbook_*`).
