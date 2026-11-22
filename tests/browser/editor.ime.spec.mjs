@@ -283,4 +283,36 @@ test.describe("IME composition (XL-FEAT-023)", () => {
     await page.keyboard.press("Enter");
     expect(await inputAt(page, "B3")).toBe("7");
   });
+
+  test("a Vietnamese keyboard-hook rewrite stays in the cell", async ({ page }) => {
+    await boot(page);
+    await goTo(page, "B8");
+    await page.locator("#grid").focus();
+
+    // EVKey Telex rewrites the first `d` as `đ` with Shift+ArrowLeft,
+    // Backspace, then a Unicode insertion. These are ordinary keyboard/input
+    // events, not a browser composition, so Shift+ArrowLeft must select text
+    // rather than commit the cell and move the grid selection.
+    await page.keyboard.type("d");
+    const editor = page.locator("#inline-edit");
+    await expect(editor).toHaveValue("d");
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect(page.locator("#cell-ref"), "the rewrite moved to the previous cell").toHaveValue("B8");
+    expect(await editing(page), "the rewrite committed the cell").toBe(true);
+
+    await page.keyboard.press("Backspace");
+    await page.keyboard.insertText("đ");
+    await page.keyboard.type("ang");
+    await expect(editor).toHaveValue("đang");
+    await page.keyboard.press("Enter");
+    expect(await inputAt(page, "B8")).toBe("đang");
+
+    // An unmodified arrow still commits a fresh value and moves one cell left.
+    await goTo(page, "B9");
+    await page.locator("#grid").focus();
+    await page.keyboard.type("x");
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.locator("#cell-ref")).toHaveValue("A9");
+    expect(await inputAt(page, "B9")).toBe("x");
+  });
 });

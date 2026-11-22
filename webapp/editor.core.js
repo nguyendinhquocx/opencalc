@@ -10040,12 +10040,16 @@ function wireEvents() {
       else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { commitToSelection(surface.value); e.preventDefault(); }
       else if (e.key === "Enter") { commit(surface.value, true); e.preventDefault(); }
       else if (e.key === "Escape") { cancelEdit(); e.preventDefault(); }
-      // Excel's "enter mode": while *typing a fresh value*, an arrow commits and
-      // moves. It must not while amending an existing value (the arrows move the
-      // caret) or mid-formula (they pick references), which is what `editMode`
-      // and the leading `=` distinguish.
+      // Excel's "enter mode": while *typing a fresh value*, an unmodified arrow
+      // commits and moves. Shift+Arrow remains text selection: keyboard-hook
+      // input methods such as EVKey Telex use Shift+ArrowLeft + Backspace to
+      // replace a typed preedit with an accented character. A plain arrow must
+      // not move the cell while amending an existing value (the arrows move the
+      // caret) or mid-formula (they pick references), distinguished by `editMode`
+      // and the leading `=`.
       else if (
         editMode === "Enter" &&
+        !e.shiftKey &&
         !surface.value.trim().startsWith("=") &&
         ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
       ) {
