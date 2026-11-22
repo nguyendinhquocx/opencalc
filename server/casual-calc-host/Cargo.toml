@@ -18,6 +18,10 @@ tower-http = { version = "0.6", features = ["fs", "cors", "set-header"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 jsonwebtoken = "9"
+# CSPRNG for session ids and share-grant tokens. Not `RandomState` hashing:
+# a session id is a bearer credential, and its entropy is a security bound,
+# not a convenience (ADR-032).
+getrandom = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

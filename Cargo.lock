@@ -338,6 +338,7 @@ dependencies = [
  "casual-calc-import",
  "casual-calc-model",
  "casual-calc-secrets",
+ "getrandom 0.3.4",
  "jsonwebtoken",
  "serde",
  "serde_json",

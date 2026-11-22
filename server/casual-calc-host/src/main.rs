@@ -31,11 +31,18 @@ use std::sync::Arc;
 
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Redirect};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use casual_calc_model::{Id, Sheet, SheetId, Workbook};
 use serde::{Deserialize, Serialize};
+
+mod auth;
+
+#[derive(Deserialize)]
+struct RenameDoc {
+    title: String,
+}
 
 /// How this host is configured. Twelve-factor, like the server beside it.
 #[derive(Clone)]
@@ -72,6 +79,16 @@ struct Config {
     /// Enables the admin page when set. Absent means there is no admin page,
     /// which is the right default for something that ships as a demo.
     admin_token: Option<String>,
+    /// The one owner's secret, read through `casual-calc-secrets` so the
+    /// `_FILE` form is the ordinary path (ADR-032). `None` means the owner
+    /// gate is closed in both directions: nothing authenticates, every
+    /// privileged route refuses.
+    owner_secret: Option<String>,
+    /// Live owner sessions. In memory, on purpose — a restart logs the owner
+    /// out rather than growing a second store that must itself be secured.
+    owner_sessions: Arc<auth::OwnerSessions>,
+    /// Login failure rate limiting, keyed by client.
+    login_limiter: Arc<auth::LoginLimiter>,
 }
 
 /// Settings an operator may change **while it is running**.
@@ -1057,12 +1074,44 @@ async fn admin_page() -> Html<&'static str> {
     Html(include_str!("admin.html"))
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("index.html"))
+async fn index(State(config): State<Arc<Config>>, headers: axum::http::HeaderMap) -> Response {
+    // The gate and the home are the same URL: a request with a live session
+    // sees the workspace, one without sees the login form — and never both,
+    // so nothing about the workspace leaks to an unauthenticated reader.
+    if auth::evidence(&config, &headers).is_some() {
+        Html(include_str!("index.html")).into_response()
+    } else {
+        Html(include_str!("login.html")).into_response()
+    }
 }
 
-async fn open_doc() -> Html<&'static str> {
-    Html(include_str!("document.html"))
+/// What `/d/{id}` says to somebody with no owner session and no grant.
+///
+/// Generic on purpose — the same words whether the id is live, stale or never
+/// existed, because the difference is a directory listing read one response
+/// at a time. Task 3 adds the guest grant to the evidence this checks; the
+/// refusal text stays.
+const DENIED_HTML: &str = "<!doctype html><meta charset=\"utf-8\"><title>Sheet</title>\
+<style>body{font:15px/1.55 system-ui,sans-serif;max-width:26rem;margin:20vh auto;padding:0 1.25rem}\
+p{opacity:.75}</style>\
+<h1>Sheet</h1><p>Liên kết không hợp lệ hoặc đã bị thu hồi. Hãy xin lại liên kết từ chủ sở hữu.</p>";
+
+async fn open_doc(
+    State(config): State<Arc<Config>>,
+    // The id is refused along with everything else when no evidence exists;
+    // it is read only to hand the shell its address, and never echoed back in
+    // the refusal.
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    // The document id in the URL is an *address*, not a capability (ADR-032).
+    // Without evidence the shell is refused before it is served — the demo's
+    // "anyone with the link to the id opens it" is exactly the hole.
+    let _ = &id;
+    match auth::evidence(&config, &headers) {
+        Some(_) => Html(include_str!("document.html")).into_response(),
+        None => (StatusCode::FORBIDDEN, Html(DENIED_HTML)).into_response(),
+    }
 }
 
 /// Ask the running host whether it is serving, for the container's health check.
@@ -1075,6 +1124,37 @@ async fn healthy() -> bool {
     tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .await
         .is_ok()
+}
+
+/// Give a document a new title.
+///
+/// Owner-only, API-only in this scope: the name is set when the document is
+/// created or uploaded and the UI has no rename affordance, but an integrator
+/// correcting a mistitled import should not need a text editor on a `.json`
+/// sidecar.
+async fn rename(
+    State(config): State<Arc<Config>>,
+    Path(id): Path<String>,
+    Json(body): Json<RenameDoc>,
+) -> Response {
+    let Some(metap) = meta_path(&config, &id) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(meta) = load_meta(&config, &id).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let title = body.title.trim().to_owned();
+    if title.is_empty() {
+        return (StatusCode::BAD_REQUEST, "title must not be empty").into_response();
+    }
+    let updated = DocumentMeta { id: meta.id, title };
+    if write_atomically(&metap, &serde_json::to_vec(&updated).unwrap_or_default())
+        .await
+        .is_err()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    Json(serde_json::json!({"renamed": updated.id, "title": updated.title})).into_response()
 }
 
 #[tokio::main]
@@ -1121,7 +1201,24 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        // The owner's secret, in its file form by preference. Both forms set
+        // is an operator error `casual-calc-secrets` refuses loudly; neither
+        // set closes the owner gate entirely rather than opening a default.
+        owner_secret: match casual_calc_secrets::env_secret("OPENCALC_OWNER_SECRET") {
+            Ok(secret) => secret,
+            Err(why) => {
+                tracing::error!(%why, "cannot read the owner secret");
+                std::process::exit(1);
+            }
+        },
+        owner_sessions: Arc::new(auth::OwnerSessions::new()),
+        login_limiter: Arc::new(auth::LoginLimiter::new()),
     });
+    if config.owner_secret.is_none() {
+        tracing::warn!(
+            "no owner secret configured; every owner route is refused until one is supplied"
+        );
+    }
     for name in casual_calc_secrets::unknown_secret_files(
         std::env::vars().map(|(name, _)| name),
         SECRET_FILES,
@@ -1138,11 +1235,6 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let editor = std::env::var("OPENCALC_EDITOR_DIR").unwrap_or_else(|_| "/editor".to_owned());
-    // Fonts the deployment supplies. Empty is the normal case and stays silent;
-    // this exists so that supplying one is dropping a file into a directory
-    // rather than a code change, which is the whole premise of ADR-018's
-    // "a host knows which scripts its documents are in".
     let fonts = font_dir();
     match faces_in(&fonts) {
         faces if faces.is_empty() => tracing::info!(
@@ -1176,16 +1268,42 @@ async fn main() {
         ),
     }
 
-    let app = Router::new()
-        .route("/", get(index))
-        .route("/d/{id}", get(open_doc))
+    let app = build_router(Arc::clone(&config));
+
+    let bind = std::env::var("OPENCALC_HOST_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_owned());
+    let listener = match tokio::net::TcpListener::bind(&bind).await {
+        Ok(listener) => listener,
+        Err(why) => {
+            tracing::error!(%bind, ?why, "cannot bind");
+            std::process::exit(1);
+        }
+    };
+    tracing::info!(%bind, store = ?config.store, "opencalc host");
+    // `ConnectInfo` feeds the login rate limiter's client key; without it a
+    // direct (unproxied) deployment cannot tell two clients apart.
+    let _ = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await;
+}
+
+/// The router, in one place, so `main` and the authorization tests exercise
+/// the same wiring.
+///
+/// The privileged routes live on **one sub-router behind the owner guard**.
+/// That is the deny-by-default property in its physical form (ADR-032): a
+/// route added to `owner_router()` tomorrow is refused until a session is
+/// presented, whether or not anybody remembered to think about access — the
+/// check lives in the layer, not in each handler's first three lines.
+fn build_router(config: Arc<Config>) -> Router {
+    let owner_router = Router::new()
         .route("/api/documents", post(create))
         .route(
             "/api/upload",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(config.max_upload)),
         )
-        .route("/api/documents/{id}/content", get(content))
-        .route("/api/documents/{id}/callback", post(callback))
+        .route("/api/documents/{id}/rename", post(rename))
         .route("/api/documents/{id}/download", get(download))
         // History lives on the host because storage does. The collaboration
         // server is deliberately not a file store (docs/57), and a WOPI
@@ -1198,29 +1316,35 @@ async fn main() {
             post(version_restore),
         )
         .route("/api/documents/{id}/session", get(session))
-        .route("/healthz", get(|| async { "ok" }))
         .route("/admin", get(admin_page))
         .route("/api/admin/state", get(admin_state))
         .route("/api/admin/settings", post(admin_update))
+        .route("/owner/logout", post(auth::owner_logout))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&config),
+            auth::owner_guard,
+        ));
+
+    Router::new()
+        .route("/", get(index))
+        .route("/d/{id}", get(open_doc))
+        .route("/owner/login", post(auth::owner_login))
+        .route("/api/documents/{id}/content", get(content))
+        .route("/api/documents/{id}/callback", post(callback))
+        .route("/healthz", get(|| async { "ok" }))
         // The editor itself, served from the same origin as the API so a share
         // link is one host and there is no CORS to explain to anybody.
         .route("/api/fonts", get(font_list))
-        .nest_service("/editor", editor_service(&editor))
+        .nest_service("/editor", editor_service(&editor_dir()))
         // Served rather than embedded, and from the same origin as everything
         // else so registering one needs no CORS.
-        .nest_service("/fonts", tower_http::services::ServeDir::new(fonts))
-        .with_state(Arc::clone(&config));
+        .nest_service("/fonts", tower_http::services::ServeDir::new(font_dir()))
+        .merge(owner_router)
+        .with_state(config)
+}
 
-    let bind = std::env::var("OPENCALC_HOST_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_owned());
-    let listener = match tokio::net::TcpListener::bind(&bind).await {
-        Ok(listener) => listener,
-        Err(why) => {
-            tracing::error!(%bind, ?why, "cannot bind");
-            std::process::exit(1);
-        }
-    };
-    tracing::info!(%bind, store = ?config.store, "opencalc host");
-    let _ = axum::serve(listener, app).await;
+fn editor_dir() -> String {
+    std::env::var("OPENCALC_EDITOR_DIR").unwrap_or_else(|_| "/editor".to_owned())
 }
 
 /// The editor's static files, with revalidation forced.
@@ -1343,6 +1467,9 @@ mod endpoint_tests {
             collab_ws: collab_ws.to_owned(),
             audience: "a".into(),
             admin_token: None,
+            owner_secret: Some("test-owner-secret".into()),
+            owner_sessions: Arc::new(auth::OwnerSessions::new()),
+            login_limiter: Arc::new(auth::LoginLimiter::new()),
         }
     }
 
@@ -1466,6 +1593,9 @@ mod version_tests {
             collab_ws: String::new(),
             audience: "a".into(),
             admin_token: None,
+            owner_secret: Some("test-owner-secret".into()),
+            owner_sessions: Arc::new(auth::OwnerSessions::new()),
+            login_limiter: Arc::new(auth::LoginLimiter::new()),
         })
     }
 
@@ -1863,6 +1993,9 @@ mod integrity_tests {
             collab_ws: String::new(),
             audience: "a".into(),
             admin_token: None,
+            owner_secret: Some("test-owner-secret".into()),
+            owner_sessions: Arc::new(auth::OwnerSessions::new()),
+            login_limiter: Arc::new(auth::LoginLimiter::new()),
         }
     }
 
@@ -1957,4 +2090,4 @@ mod integrity_tests {
 
 /// The secrets this server reads, in their file form. See the collaboration
 /// server's `SECRET_FILES` for why these are literal.
-const SECRET_FILES: &[&str] = &["OPENCALC_ADMIN_TOKEN_FILE"];
+const SECRET_FILES: &[&str] = &["OPENCALC_ADMIN_TOKEN_FILE", "OPENCALC_OWNER_SECRET_FILE"];

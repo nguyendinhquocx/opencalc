@@ -1,0 +1,56 @@
+<!-- The owner gate. Rendered instead of the home when no live owner session
+     exists, and deliberately bare: it names one action and no metadata —
+     no document count, no recent list, nothing an outsider can read. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sheet</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.55 system-ui, sans-serif; max-width: 22rem; margin: 20vh auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 .35rem; }
+  p.lede { opacity: .7; margin: 0 0 1.25rem; }
+  label { display: block; font-size: .88rem; opacity: .8; margin-bottom: .3rem; }
+  input { width: 100%; box-sizing: border-box; font: inherit; padding: .55rem .7rem;
+          border: 1px solid #8886; border-radius: .45rem; background: transparent; color: inherit; }
+  button { font: inherit; margin-top: .8rem; padding: .55rem 1.1rem; border-radius: .45rem;
+           border: 1px solid transparent; background: #1a1a1a; color: #fff; cursor: pointer; }
+  @media (prefers-color-scheme: dark) { button { background: #eee; color: #111; } }
+  #err { color: #b3261e; min-height: 1.3em; font-size: .9rem; margin-top: .6rem; }
+</style>
+<h1>Sheet</h1>
+<p class="lede">Không gian làm việc riêng. Nhập mã truy cập để tiếp tục.</p>
+<form id="owner-login">
+  <label for="secret">Mã truy cập</label>
+  <input id="secret" name="secret" type="password" autocomplete="current-password" required>
+  <button type="submit">Mở workspace</button>
+  <p id="err" role="alert" aria-live="polite"></p>
+</form>
+<script type="module">
+  const form = document.getElementById("owner-login");
+  const err = document.getElementById("err");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    err.textContent = "";
+    const secret = document.getElementById("secret").value;
+    let response;
+    try {
+      response = await fetch("/owner/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ secret }),
+      });
+    } catch {
+      err.textContent = "Không kết nối được máy chủ. Thử lại.";
+      return;
+    }
+    if (response.ok) {
+      location.href = "/";
+      return;
+    }
+    if (response.status === 429) {
+      err.textContent = "Đã thử quá nhiều lần. Chờ ít phút rồi thử lại.";
+      return;
+    }
+    err.textContent = "Mã truy cập không đúng.";
+  });
+</script>
