@@ -33,9 +33,14 @@ Three principals, and only the first holds a credential:
 - **Guest** — no account, no login. Holds one thing: a **share grant**, a random ≥128-bit
   token scoped to exactly one document and one role (`edit` default, `view`). The grant is a
   bearer capability: whoever holds the link has the role until the owner rotates or revokes.
-  The tailnet-only sandbox omits the warning copy by owner decision (Revision 1): the link is
-  not reachable outside the tailnet, where every enrolled device already has owner authority.
-  If an external guest route is enabled later, restore a clear bearer-link disclosure first.
+  Revision 1 (tailnet-only) omitted the warning copy by owner decision. SHEET-10 restored
+  the bearer-link disclosure in the share dialog (VI/EN) before the external guest route went
+  live, as this section requires. Two deployments now share this design: the laptop sandbox
+  keeps ADR-033 tailnet trust (`OPENCALC_TRUSTED_CIDRS` pins the proxy peer) and no owner
+  secret; the ProDesk public deployment (cloudflared tunnel, `sheet.quoc.app`) runs with an
+  **empty** trusted list, so the ADR-032 secret gate + session cookie is the only owner door,
+  and both the collab signing key and the owner secret travel as mounted `_FILE` secrets,
+  never inline env vars (`docker inspect` shows file paths only).
 - **Agent** — MCP stdio file mode against `--root data`, as today. It receives no owner
   secret, no grant, no network route; its only coupling to the host is writing
   host-compatible files into the same store, so agent-created workbooks appear in the owner's
