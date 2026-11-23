@@ -30,6 +30,8 @@ services:
       # the old default was the *browser's* loopback and worked for exactly one
       # machine (PROD-12).
       OPENCALC_COLLAB_WS: ${OPENCALC_COLLAB_WS:-}
+      # Guest hostname share links should carry (SHEET-11); empty = this origin.
+      OPENCALC_SHARE_BASE_URL: ${OPENCALC_SHARE_BASE_URL:-}
       # What the *collaboration server* calls this host. A service name, not
       # localhost — localhost inside that container is that container.
       OPENCALC_HOST_INTERNAL: http://host:8080
