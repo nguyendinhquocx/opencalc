@@ -33,7 +33,9 @@ Three principals, and only the first holds a credential:
 - **Guest** — no account, no login. Holds one thing: a **share grant**, a random ≥128-bit
   token scoped to exactly one document and one role (`edit` default, `view`). The grant is a
   bearer capability: whoever holds the link has the role until the owner rotates or revokes.
-  The product says this plainly in the share dialog instead of pretending it is an identity.
+  The tailnet-only sandbox omits the warning copy by owner decision (Revision 1): the link is
+  not reachable outside the tailnet, where every enrolled device already has owner authority.
+  If an external guest route is enabled later, restore a clear bearer-link disclosure first.
 - **Agent** — MCP stdio file mode against `--root data`, as today. It receives no owner
   secret, no grant, no network route; its only coupling to the host is writing
   host-compatible files into the same store, so agent-created workbooks appear in the owner's
