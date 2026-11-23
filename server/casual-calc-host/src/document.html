@@ -371,7 +371,20 @@
   const box = document.getElementById("sharebox");
   const linkEl = document.getElementById("link");
   const shareNote = document.getElementById("share-note");
+  // The guest route may live on another hostname (docs-style split): the host
+  // hands out that base so links keep working for whoever receives them.
+  let shareBase = "";
+  async function loadShareBase() {
+    if (shareBase) return;
+    try {
+      const r = await fetch("/api/share-config");
+      if (r.ok) shareBase = ((await r.json()).shareBaseUrl || "").replace(/\/+$/, "");
+    } catch {
+      /* keep this-origin fallback */
+    }
+  }
   async function mintLink() {
+    await loadShareBase();
     const r = await fetch(`/api/documents/${id}/share`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -379,7 +392,7 @@
     });
     if (!r.ok) throw new Error(String(r.status));
     const { token } = await r.json();
-    return `${location.origin}/share#t=${token}`;
+    return `${shareBase || location.origin}/share#t=${token}`;
   }
   const shareButton = document.getElementById("share");
   if (shareButton) {

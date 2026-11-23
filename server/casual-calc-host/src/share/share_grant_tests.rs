@@ -22,6 +22,7 @@ fn config(name: &str) -> Arc<Config> {
     Arc::new(Config {
         store: dir,
         secret: "collab-secret".into(),
+        share_base_url: String::new(),
         internal_base: "http://host:8080".into(),
         max_upload: 1 << 20,
         max_versions: 3,

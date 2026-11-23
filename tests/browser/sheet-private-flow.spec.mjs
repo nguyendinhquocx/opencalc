@@ -351,6 +351,16 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
   const warning = page.locator("#share-warning");
   await expect(warning).toBeVisible();
   await expect(warning).toContainText("Bất kỳ ai có liên kết");
+  // The dialog learns the guest base from this endpoint before minting; with
+  // no OPENCALC_SHARE_BASE_URL configured the shape is still the contract.
+  // Fetch in the page context: /api/* lives on the origin server, not the
+  // static-assets webServer Playwright uses as context baseURL.
+  const cfg = await page.evaluate(async () => {
+    const r = await fetch("/api/share-config");
+    return { status: r.status, body: await r.json() };
+  });
+  expect(cfg.status).toBe(200);
+  expect(Object.keys(cfg.body)).toContain("shareBaseUrl");
   const link = (await page.locator("#link").textContent()).trim();
   const copyButton = page.locator("#copy");
   expect(await copyButton.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");

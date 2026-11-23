@@ -28,6 +28,7 @@ fn config(name: &str) -> Arc<Config> {
         max_upload: 1 << 20,
         max_versions: 3,
         collab_ws: String::new(),
+        share_base_url: String::new(),
         audience: "a".into(),
         admin_token: None,
         owner_secret: Some("owner-secret".into()),

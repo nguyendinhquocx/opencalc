@@ -159,7 +159,8 @@ test("a guest changes only their document-shell locale and keeps role controls",
   await page.locator("#more-close").click();
   await page.locator("#share").click();
   await expect(page.locator("#share-title")).toHaveText("Chia sẻ bảng tính");
-  await expect(page.locator("#share-warning")).toHaveCount(0);
+  // Bearer-link disclosure renders in both locales (SHEET-10/11).
+  await expect(page.locator("#share-warning")).toContainText("Bất kỳ ai có liên kết");
   await page.locator("#close").click();
   const grant = await createShare(page, document.id, "edit");
 

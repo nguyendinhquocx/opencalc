@@ -75,6 +75,11 @@ struct Config {
     max_versions: usize,
     /// The WebSocket endpoint a **browser** should connect to.
     collab_ws: String,
+    /// Base URL a **share link** carries when the guest route lives on a
+    /// different hostname (the docs-style split: owner host behind edge SSO,
+    /// guest host open). Empty — the default — means "this origin", which
+    /// keeps a share link working wherever it is opened (see PROD-12).
+    share_base_url: String,
     /// The audience the collaboration server is configured to require.
     audience: String,
     /// Enables the admin page when set. Absent means there is no admin page,
@@ -97,6 +102,21 @@ struct Config {
     owner_sessions: Arc<auth::OwnerSessions>,
     /// Login failure rate limiting, keyed by client.
     login_limiter: Arc<auth::LoginLimiter>,
+}
+
+/// Normalize `OPENCALC_SHARE_BASE_URL` to an origin or nothing. A blank or
+/// scheme-less value falls back to empty — the share dialog then uses the
+/// origin it was opened on, so a misconfiguration degrades to today's
+/// behaviour instead of producing links nobody can open.
+fn normalize_share_base(raw: Option<String>) -> String {
+    let Some(value) = raw else {
+        return String::new();
+    };
+    let value = value.trim().trim_end_matches('/');
+    if value.is_empty() || !(value.starts_with("http://") || value.starts_with("https://")) {
+        return String::new();
+    }
+    value.to_owned()
 }
 
 /// Settings an operator may change **while it is running**.
@@ -1312,6 +1332,14 @@ fn faces_in(dir: &std::path::Path) -> Vec<String> {
 
 /// What the editor asks for at boot, so it can register each one.
 ///
+/// The guest hostname share links should carry. Public information by design
+/// — the guest route is a public page — so this needs no auth check; what it
+/// saves is the share dialog having to guess which hostname a recipient can
+/// actually reach (ADR-032 model, docs-style split).
+async fn share_config(State(config): State<Arc<Config>>) -> impl IntoResponse {
+    Json(serde_json::json!({ "shareBaseUrl": config.share_base_url }))
+}
+
 /// **URLs, not names.** The editor fetching what it is told to fetch is the
 /// difference between a host being free to serve faces from anywhere — a CDN, a
 /// versioned path, another origin — and every client having to reconstruct a
@@ -1477,6 +1505,7 @@ async fn main() {
         // A default of `ws://127.0.0.1:8443/collab` looked like a working
         // configuration and was one only for a browser on the Docker host.
         collab_ws: std::env::var("OPENCALC_COLLAB_WS").unwrap_or_default(),
+        share_base_url: normalize_share_base(std::env::var("OPENCALC_SHARE_BASE_URL").ok()),
         audience: std::env::var("OPENCALC_AUDIENCE").unwrap_or_else(|_| "opencalc-demo".to_owned()),
         // `_FILE` as well as the variable: an admin token in the environment
         // is readable in `docker inspect` and /proc/1/environ (`DEP-11`). The
@@ -1640,6 +1669,7 @@ fn build_router(config: Arc<Config>) -> Router {
         .route("/api/documents/{id}/session", get(session))
         .route("/api/documents/{id}/download", get(download))
         .route("/owner/login", post(auth::owner_login))
+        .route("/api/share-config", get(share_config))
         .route("/share", get(|| async { Html(share::SHARE_PAGE) }))
         .route("/share/exchange", post(share::exchange))
         .route("/api/documents/{id}/content", get(content))
@@ -1689,6 +1719,79 @@ fn editor_service(dir: &str) -> Router {
 mod endpoint_tests {
     use super::*;
     use axum::http::HeaderMap;
+
+    #[test]
+    fn share_base_normalization() {
+        assert_eq!(normalize_share_base(None), "");
+        assert_eq!(normalize_share_base(Some("".into())), "");
+        assert_eq!(normalize_share_base(Some("   ".into())), "");
+        assert_eq!(
+            normalize_share_base(Some("https://sheets.quoc.app".into())),
+            "https://sheets.quoc.app"
+        );
+        assert_eq!(
+            normalize_share_base(Some("https://sheets.quoc.app/".into())),
+            "https://sheets.quoc.app",
+            "a trailing slash would produce //share links"
+        );
+        assert_eq!(
+            normalize_share_base(Some("sheets.quoc.app".into())),
+            "",
+            "a scheme-less value is not a base; fall back to this origin"
+        );
+    }
+
+    fn test_config(share_base: &str) -> Arc<Config> {
+        Arc::new(Config {
+            store: std::env::temp_dir(),
+            secret: "test-secret".into(),
+            internal_base: "http://host:8080".into(),
+            max_upload: 1_000_000,
+            max_versions: 5,
+            collab_ws: String::new(),
+            share_base_url: share_base.into(),
+            audience: "test".into(),
+            admin_token: None,
+            owner_secret: None,
+            trusted_networks: Vec::new(),
+            owner_sessions: Arc::new(auth::OwnerSessions::new()),
+            login_limiter: Arc::new(auth::LoginLimiter::new()),
+        })
+    }
+
+    /// The share dialog learns the guest base from this endpoint before it
+    /// mints a link; the contract is a JSON shape, not auth — the hostname is
+    /// public information (ADR-032 model).
+    #[tokio::test]
+    async fn share_config_exposes_the_guest_base() {
+        use tower::ServiceExt;
+        for (base, expect_contains) in
+            [("https://sheets.quoc.app", true), ("", false)]
+        {
+            let app = axum::Router::new()
+                .route("/api/share-config", axum::routing::get(share_config))
+                .with_state(test_config(base));
+            let response = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/api/share-config")
+                        .body(axum::body::Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body");
+            let body = String::from_utf8(body.to_vec()).expect("utf-8");
+            assert_eq!(
+                body.contains("sheets.quoc.app"),
+                expect_contains,
+                "base={base:?} must be echoed exactly"
+            );
+        }
+    }
 
     /// **A module the page does not name must still be revalidated.**
     ///
@@ -1775,6 +1878,7 @@ mod endpoint_tests {
             max_versions: 20,
             store: PathBuf::from("/tmp/opencalc-test-store"),
             secret: "s".into(),
+            share_base_url: String::new(),
             internal_base: "http://host:8080".into(),
             max_upload: 1024,
             collab_ws: collab_ws.to_owned(),
@@ -1905,6 +2009,7 @@ mod version_tests {
             max_upload: 1 << 20,
             max_versions: 3,
             collab_ws: String::new(),
+            share_base_url: String::new(),
             audience: "a".into(),
             admin_token: None,
             owner_secret: Some("test-owner-secret".into()),
@@ -2306,6 +2411,7 @@ mod integrity_tests {
             max_upload: 1 << 20,
             max_versions: 3,
             collab_ws: String::new(),
+            share_base_url: String::new(),
             audience: "a".into(),
             admin_token: None,
             owner_secret: Some("test-owner-secret".into()),
