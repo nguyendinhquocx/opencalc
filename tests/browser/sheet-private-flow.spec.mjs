@@ -347,7 +347,10 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
 
   await page.locator("#share").click();
   await expect(page.locator("#sharebox")).toBeVisible();
-  await expect(page.locator("#share-warning")).toHaveCount(0);
+  // Bearer-link disclosure restored for the public deployment (docs/104 SHEET-09).
+  const warning = page.locator("#share-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("Bất kỳ ai có liên kết");
   const link = (await page.locator("#link").textContent()).trim();
   const copyButton = page.locator("#copy");
   expect(await copyButton.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
