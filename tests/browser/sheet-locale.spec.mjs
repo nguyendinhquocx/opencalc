@@ -11,7 +11,7 @@ async function loginOwner(page) {
   await page.goto(`${HOST}/`);
   await page.getByLabel("Mã truy cập").fill(OWNER_SECRET);
   await page.getByRole("button", { name: "Mở workspace" }).click();
-  await expect(page.getByRole("heading", { name: "Gần đây" })).toBeVisible();
+  await expect(page.locator("#query")).toBeVisible();
 }
 
 async function createDocument(page, title) {
@@ -56,17 +56,18 @@ test("owner locale defaults to Vietnamese, switches to English and persists per 
 
   await page.getByLabel("Mã truy cập").fill(OWNER_SECRET);
   await page.getByRole("button", { name: "Mở workspace" }).click();
-  await expect(page.getByRole("heading", { name: "Gần đây" })).toBeVisible();
+  await expect(page.locator("#query")).toBeVisible();
   expect(await page.locator(".mark").evaluate((image) => image.complete && image.naturalWidth > 0)).toBe(true);
   await expect(page).toHaveTitle("Sheet");
 
+  await expect(page.locator("#query")).toHaveAttribute("placeholder", "Tìm bảng tính…");
   await page.locator("#locale").click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
-  await expect(page.getByRole("heading", { name: "Recent Sheets" })).toBeVisible();
+  await expect(page.locator("#query")).toHaveAttribute("placeholder", "Search sheets…");
   await expect(page.locator("#locale")).toHaveText("VI");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
-  await expect(page.getByRole("heading", { name: "Recent Sheets" })).toBeVisible();
+  await expect(page.locator("#query")).toHaveAttribute("placeholder", "Search sheets…");
 });
 
 test("editor catalog covers stable commands, ribbon surfaces and keeps Excel formulas unchanged", async ({ page }, testInfo) => {
@@ -147,22 +148,31 @@ test("editor catalog covers stable commands, ribbon surfaces and keeps Excel for
   await page.screenshot({ path: testInfo.outputPath("sheet-editor-en.png") });
 });
 
-test("a guest changes only their document-shell locale and keeps role controls", async ({ page, browser }) => {
+test("a guest changes only their document-shell locale and keeps role controls", async ({ page, browser }, testInfo) => {
   await loginOwner(page);
   const document = await createDocument(page, "Language.xlsx");
   await openDocument(page, document.open);
+  await expect(page.locator("header > #locale")).toHaveCount(0);
+  await page.locator("#more").click();
+  await expect(page.locator("#morebox")).toBeVisible();
   await expect(page.locator("#locale")).toHaveText("EN");
+  await page.locator("#more-close").click();
   await page.locator("#share").click();
   await expect(page.locator("#share-title")).toHaveText("Chia sẻ bảng tính");
-  await expect(page.locator("#share-warning")).toContainText("Ai có liên kết");
+  await expect(page.locator("#share-warning")).toHaveCount(0);
+  await page.locator("#close").click();
   const grant = await createShare(page, document.id, "edit");
 
   const guestContext = await browser.newContext();
   try {
     const guest = await guestContext.newPage();
     await openDocument(guest, `/share#t=${grant.token}`);
+    await expect(guest.locator("header > #locale")).toHaveCount(0);
+    await guest.locator("#more").click();
+    await expect(guest.locator("#morebox")).toBeVisible();
     await expect(guest.locator("#locale")).toHaveText("EN");
     await guest.setViewportSize({ width: 375, height: 812 });
+    await guest.screenshot({ path: testInfo.outputPath("sheet-guest-more-language-mobile.png") });
     const dimensions = await guest.evaluate(() => ({
       body: document.body.scrollWidth,
       root: document.documentElement.scrollWidth,
@@ -184,15 +194,23 @@ test("a guest changes only their document-shell locale and keeps role controls",
     await guest.locator("#locale").click();
     await expect(guest.locator("html")).toHaveAttribute("lang", "vi");
     await expect(guest.locator("#download")).toHaveText("Tải xuống");
+    await guest.locator("#more-close").click();
 
     await guest.locator("#profile").focus();
     await guest.keyboard.press("Enter");
     await expect(guest.locator("#profilebox")).toBeVisible();
     await expect(guest.locator("#myname")).toBeFocused();
+    await guest.screenshot({ path: testInfo.outputPath("sheet-guest-profile-mobile.png") });
     await guest.locator("#myname").fill("Guest Test");
-    await guest.getByRole("button", { name: "Lưu tên" }).click();
-    await expect(guest.locator("#profile-note")).toContainText("sau khi tải lại");
-    await guest.getByRole("button", { name: "Đóng" }).click();
+    const profileInputStyle = await guest.locator("#myname").evaluate((input) => ({
+      outline: getComputedStyle(input).outlineStyle,
+      borders: ["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"]
+        .map((property) => getComputedStyle(input)[property]),
+    }));
+    expect(profileInputStyle.outline).toBe("none");
+    expect(profileInputStyle.borders).toEqual(["0px", "0px", "0px", "0px"]);
+    await guest.getByRole("button", { name: "Lưu" }).click();
+    await expect(guest.locator("#profilebox")).toBeHidden();
     await expect(guest.locator("#profile")).toBeFocused();
   } finally {
     await guestContext.close();

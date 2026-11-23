@@ -24,6 +24,7 @@ import {
   el,
   ensureVisible,
   fInput,
+  getCapabilities,
   imageCache,
   inline,
   invalidateGrowth,
@@ -273,14 +274,20 @@ export function renderPresence() {
     if (presenceOpen) closePresence();
     return;
   }
-  box.hidden = false;
-
-  // Sorted by name, not by arrival: the list is read to *find* somebody, and
-  // an order that changes as people move is an order nobody can search.
+  // Sheet's hosted single-owner view gets no value from a standing “Only you”
+  // chip: tailnet access already defines who can enter. Keep the participant
+  // roster when there is somebody to show, and preserve the standalone editor's
+  // explicit roster control.
   const others = collaborators().slice().sort((a, b) => {
     const byName = participantName(a).localeCompare(participantName(b));
     return byName || String(a.client ?? "").localeCompare(String(b.client ?? ""));
   });
+  if (getCapabilities().mode === "embedded" && others.length === 0) {
+    box.hidden = true;
+    if (presenceOpen) closePresence();
+    return;
+  }
+  box.hidden = false;
 
   faces.textContent = "";
   for (const who of others.slice(0, PRESENCE_FACES)) faces.appendChild(participantFace(who));

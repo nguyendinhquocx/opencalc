@@ -243,6 +243,80 @@
   --oc-danger-ring: color-mix(in srgb, var(--oc-danger-color) 30%, transparent);
   }
 }
+/* Sheet's hosted Operate surface can opt into a neutral palette without
+   changing standalone OpenCalc or workbook-authored cell colors. Theme choice
+   still works: light and dark both keep a black/white accent. */
+:root[data-palette="mono"], :host([data-palette="mono"]) {
+  color-scheme: light;
+  --oc-freeze-line-color: #5f6368;
+  --oc-background-color: #ffffff;
+  --oc-text-color: #111111;
+  --oc-icon-color: #555555;
+  --oc-muted-text-color: #666666;
+  --oc-faint-text-color: #666666;
+  --oc-disabled-color: #b6bcc7;
+  --oc-border-color: #e5e5e5;
+  --oc-control-border-color: #d4d4d4;
+  --oc-border-hover-color: #b8b8b8;
+  --oc-surface-color: #ffffff;
+  --oc-popover-background-color: #ffffff;
+  --oc-gridline-color: #d6d6d6;
+  --oc-accent-color: #111111;
+  --oc-accent-hover-color: #333333;
+  --oc-accent-contrast-color: #ffffff;
+  --oc-accent-fill-color: #111111;
+  --oc-selection-color: rgba(17, 17, 17, .10);
+  --oc-success-color: #555555;
+  --oc-control-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+  --oc-popover-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 14px 34px rgba(0, 0, 0, .14);
+}
+:root[data-palette="mono"][data-theme="dark"], :host([data-palette="mono"][data-theme="dark"]) {
+  color-scheme: dark;
+  --oc-background-color: #111111;
+  --oc-text-color: #f2f2f2;
+  --oc-icon-color: #bdbdbd;
+  --oc-muted-text-color: #b3b3b3;
+  --oc-faint-text-color: #9a9a9a;
+  --oc-border-color: #303030;
+  --oc-control-border-color: #444444;
+  --oc-border-hover-color: #666666;
+  --oc-surface-color: #1c1c1c;
+  --oc-popover-background-color: #191919;
+  --oc-gridline-color: #383838;
+  --oc-accent-color: #f2f2f2;
+  --oc-accent-hover-color: #ffffff;
+  --oc-accent-contrast-color: #111111;
+  --oc-accent-fill-color: #f2f2f2;
+  --oc-selection-color: rgba(255, 255, 255, .14);
+  --oc-success-color: #b3b3b3;
+  --oc-control-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+  --oc-popover-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 40px rgba(0, 0, 0, .55);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="mono"]:not([data-theme="light"]),
+  :host([data-palette="mono"]:not([data-theme="light"])) {
+    color-scheme: dark;
+    --oc-background-color: #111111;
+    --oc-text-color: #f2f2f2;
+    --oc-icon-color: #bdbdbd;
+    --oc-muted-text-color: #b3b3b3;
+    --oc-faint-text-color: #9a9a9a;
+    --oc-border-color: #303030;
+    --oc-control-border-color: #444444;
+    --oc-border-hover-color: #666666;
+    --oc-surface-color: #1c1c1c;
+    --oc-popover-background-color: #191919;
+    --oc-gridline-color: #383838;
+    --oc-accent-color: #f2f2f2;
+    --oc-accent-hover-color: #ffffff;
+    --oc-accent-contrast-color: #111111;
+    --oc-accent-fill-color: #f2f2f2;
+    --oc-selection-color: rgba(255, 255, 255, .14);
+    --oc-success-color: #b3b3b3;
+    --oc-control-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+    --oc-popover-shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 16px 40px rgba(0, 0, 0, .55);
+  }
+}
 body {
   margin: 0;
   font-size: 13px;
@@ -1261,6 +1335,8 @@ input.tb-size::placeholder, input.tb-font::placeholder { color: var(--oc-faint-t
   margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
   font-size: 11.5px; color: var(--oc-faint-text-color); white-space: nowrap;
 }
+/* The editor is not local-only inside a host that persists the shared document. */
+.oc-chrome-embedded .bottom-status { display: none; }
 .bottom-status .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--oc-success-color); }
 /* Autosave, when it is not running (`SAVE-03`, `docs/83` §5.5). Coloured as a
    warning and not as fine print, for the reason `.share-warning` gives: a
@@ -1284,6 +1360,7 @@ input.tb-size::placeholder, input.tb-font::placeholder { color: var(--oc-faint-t
   display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
   padding-left: 10px; margin-left: 4px; border-left: 1px solid var(--oc-border-color);
 }
+.oc-chrome-embedded .bottom-bar .zoom-widget { margin-left: auto; }
 .zoom-step {
   width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px;
   background: transparent; color: var(--oc-muted-text-color);
@@ -2951,3 +3028,16 @@ html, .editor-body { overscroll-behavior: none; }
 .oc-msgbox-choices { margin: 0.75rem 0 0 2.875rem; }
 .oc-msgbox-choices[hidden] { display: none; }
 .oc-msgbox-actions .oc-btn { min-width: 76px; }
+
+/* ── Sheet mono chrome: owner UAT 2026-11-23 ──────────────────────────────
+ * The host sheet (palette=mono) drops the last ornament the owner called
+ * "rác": the whole-grid keyboard ring that appeared after every Enter (the
+ * black active-cell border already says where you are), and the underline
+ * under the open sheet tab. Scoped to mono, so standalone OpenCalc keeps its
+ * a11y ring and underline. */
+:root[data-palette="mono"][data-kbnav] #grid:focus,
+:host([data-palette="mono"][data-kbnav]) #grid:focus,
+:root[data-palette="mono"][data-kbnav] #grid.oc-keys,
+:host([data-palette="mono"][data-kbnav]) #grid.oc-keys { outline: none; }
+:root[data-palette="mono"] .sheet-tab.active,
+:host([data-palette="mono"]) .sheet-tab.active { box-shadow: none; font-weight: 600; }

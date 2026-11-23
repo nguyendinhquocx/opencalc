@@ -72,6 +72,21 @@ async fn list(app: Router, uri: &str, cookie: Option<&str>) -> axum::response::R
         .unwrap()
 }
 
+async fn result_ids(app: Router, cookie: &str, query: &str) -> Vec<String> {
+    let response = list(app, &format!("/api/documents?q={query}"), Some(cookie)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    json["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|doc| doc["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 async fn put(config: &Config, id: &str, title: &str, mtime_secs: u64) {
     tokio::fs::write(config.store.join(format!("{id}.xlsx")), b"xlsx")
         .await
@@ -256,4 +271,42 @@ async fn document_list_search_and_offset_are_bounded() {
     assert_eq!(page_json["documents"].as_array().unwrap().len(), 5);
     assert_eq!(page_json["offset"], 5);
     assert_eq!(page_json["has_more"], true);
+}
+
+/// **Search ignores Vietnamese accents/case and permits one bounded typo.**
+#[tokio::test]
+async fn document_list_search_normalizes_vietnamese_and_matches_fuzzy_typos() {
+    let cfg = config("search-fuzzy");
+    put(&cfg, "phcn-sheet", "Giá Gói PHCN Máy Mới T9.xlsx", 3).await;
+    put(&cfg, "home-sheet", "Đồ Nội Thất.xlsx", 2).await;
+    put(&cfg, "noise-sheet", "Giá Gói CNC Máy Mới T9.xlsx", 1).await;
+    put(&cfg, "exact-sheet", "Gia Goi PHCM May Moi T9.xlsx", 0).await;
+    let app = build_router(Arc::clone(&cfg));
+    let cookie = owner_cookie(&app).await;
+
+    assert_eq!(
+        result_ids(app.clone(), &cookie, "GIA+goi").await,
+        vec!["phcn-sheet", "noise-sheet", "exact-sheet"],
+        "case and Vietnamese accents are normalized; exact title fragments remain searchable",
+    );
+    assert_eq!(
+        result_ids(app.clone(), &cookie, "do+noi+that").await,
+        vec!["home-sheet"],
+        "Vietnamese đ and vowel diacritics are removed consistently",
+    );
+    assert_eq!(
+        result_ids(app.clone(), &cookie, "gia+goi+phcm+may+moi+t9").await,
+        vec!["exact-sheet", "phcn-sheet"],
+        "the exact title ranks before a one-typo token match; the less-similar neighbor stays out",
+    );
+    assert!(
+        result_ids(app.clone(), &cookie, "gia+goi+phxnm+may+moi")
+            .await
+            .is_empty(),
+        "a query beyond the typo threshold must not return a false positive",
+    );
+    assert!(
+        result_ids(app, &cookie, "phcn-sheet").await.is_empty(),
+        "search matches workbook names, not hidden document IDs",
+    );
 }

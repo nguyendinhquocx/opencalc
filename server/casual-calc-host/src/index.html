@@ -12,7 +12,7 @@
   header { display: flex; align-items: center; gap: .65rem; }
   h1 { margin: 0; font-size: 1.25rem; font-weight: 600; letter-spacing: -.02em; }
   .mark { width: 1.5rem; height: 1.5rem; display: block; }
-  .section-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: 2.3rem 0 .6rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .35rem; margin: 1.6rem 0 .45rem; }
   h2 { margin: 0; font-size: 1rem; font-weight: 600; }
   button, .button { font: inherit; color: inherit; border: 0; border-radius: .5rem; background: transparent;
                     min-height: 44px; padding: .55rem .8rem; display: inline-flex; align-items: center;
@@ -20,14 +20,12 @@
   button[hidden] { display: none; }
   button:hover, .button:hover, .sheet-link:hover { background: #f3f3f3; }
   :focus-visible { outline: 2px solid #4a4a4a; outline-offset: 2px; }
-  #find { color: #555; }
-  #search-form { display: flex; gap: .4rem; margin: 0 0 .55rem; }
-  #search-form[hidden] { display: none; }
+  #search-form { display: flex; align-items: center; margin: 0 0 .45rem; }
+  #query { width: 100%; min-width: 0; min-height: 48px; padding: .55rem .65rem; border: 0; border-radius: .45rem;
+           background: transparent; color: inherit; font: inherit; }
+  #query:focus, #query:focus-visible { outline: none; box-shadow: none; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
                      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-  #query { flex: 1; min-width: 0; min-height: 44px; border: 1px solid #e2e2e2; border-radius: .5rem;
-           padding: .55rem .7rem; font: inherit; color: inherit; background: #fff; }
-  #query:focus { border-color: #b8b8b8; outline: none; }
   #recent { display: grid; gap: .2rem; list-style: none; margin: 0; padding: 0; }
   .sheet-link { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
                 min-height: 3.25rem; padding: .55rem .7rem; border-radius: .55rem; color: inherit;
@@ -35,15 +33,14 @@
   .sheet-title { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
   .modified { flex: none; color: #777; font-size: .85rem; }
   #message { min-height: 1.5rem; margin: .5rem 0; color: #666; }
+  #locale { margin-left: auto; }
   #more { color: #555; }
-  .actions { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: 1.1rem; }
-  .primary { background: #f2f2f2; font-weight: 550; }
+  #new { font-weight: 550; }
   .file-button { position: relative; overflow: hidden; }
   .file-button:focus-within { outline: 2px solid #4a4a4a; outline-offset: 2px; }
   #file { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
   @media (min-width: 40rem) {
     main { padding: 3rem 1.5rem 4rem; }
-    .section-head { margin-top: 2.8rem; }
   }
 </style>
 <main>
@@ -53,25 +50,21 @@
     <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">English</button>
   </header>
 
+  <div class="actions" aria-label="Thao tác với bảng tính" data-i18n-attr="aria-label:home.actions">
+    <button id="new" type="button" data-i18n="home.new">Bảng tính mới</button>
+    <label class="button file-button"><span data-i18n="home.open">Mở tệp .xlsx</span><input id="file" type="file" name="file" accept=".xlsx"></label>
+  </div>
+
   <section aria-labelledby="recent-heading">
-    <div class="section-head">
-      <h2 id="recent-heading" data-i18n="home.recent">Gần đây</h2>
-      <button id="find" type="button" aria-expanded="false" aria-controls="search-form" data-i18n="home.find">Tìm bảng tính</button>
-    </div>
-    <form id="search-form" hidden>
+    <h2 id="recent-heading" class="visually-hidden" data-i18n="home.recent">Gần đây</h2>
+    <form id="search-form" role="search">
       <label class="visually-hidden" for="query" data-i18n="home.search.label">Tìm theo tên bảng tính</label>
       <input id="query" name="q" type="search" autocomplete="off" data-i18n-attr="placeholder:home.search.placeholder">
-      <button type="submit" data-i18n="home.search.submit">Tìm</button>
     </form>
     <ol id="recent" aria-label="Bảng tính gần đây"></ol>
     <p id="message" role="status" aria-live="polite"></p>
     <button id="more" type="button" hidden data-i18n="home.more">Tải thêm</button>
   </section>
-
-  <div class="actions" aria-label="Thao tác với bảng tính" data-i18n-attr="aria-label:home.actions">
-    <button id="new" class="primary" type="button" data-i18n="home.new">Bảng tính mới</button>
-    <label class="button file-button"><span data-i18n="home.open">Mở tệp .xlsx</span><input id="file" type="file" name="file" accept=".xlsx"></label>
-  </div>
 </main>
 <script type="module">
   import { applySheetLocale, currentSheetLocale, sheetMessage } from "/editor/sheet.i18n.js";
@@ -91,6 +84,8 @@
   let offset = 0;
   let activeQuery = "";
   let hasMore = false;
+  let loadSequence = 0;
+  let searchTimer = null;
 
   function dateLabel(value) {
     return value ? new Date(value).toLocaleString(locale) : "";
@@ -114,6 +109,7 @@
   }
 
   async function loadDocuments({ append = false } = {}) {
+    const requestSequence = ++loadSequence;
     if (!append) {
       offset = 0;
       recent.replaceChildren();
@@ -124,6 +120,7 @@
       const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
       if (activeQuery) params.set("q", activeQuery);
       const response = await fetch(`/api/documents?${params}`);
+      if (requestSequence !== loadSequence) return;
       if (response.status === 401 || response.status === 403) {
         message.textContent = sheetMessage("home.sessionExpired", locale);
         return;
@@ -136,8 +133,9 @@
       more.hidden = !hasMore;
       message.textContent = result.total === 0
         ? sheetMessage(activeQuery ? "home.noResults" : "home.empty", locale)
-        : activeQuery ? sheetMessage("home.results", locale, { count: result.total }) : "";
+        : "";
     } catch {
+      if (requestSequence !== loadSequence) return;
       message.textContent = sheetMessage("home.loadError", locale);
       const retry = document.createElement("button");
       retry.type = "button";
@@ -147,20 +145,18 @@
     }
   }
 
-  document.getElementById("find").addEventListener("click", (event) => {
-    search.hidden = !search.hidden;
-    event.currentTarget.setAttribute("aria-expanded", String(!search.hidden));
-    if (!search.hidden) query.focus();
-    else {
-      activeQuery = "";
-      query.value = "";
-      loadDocuments();
-    }
+  function applySearch() {
+    activeQuery = query.value.trim();
+    loadDocuments();
+  }
+  query.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(applySearch, 160);
   });
   search.addEventListener("submit", (event) => {
     event.preventDefault();
-    activeQuery = query.value.trim();
-    loadDocuments();
+    clearTimeout(searchTimer);
+    applySearch();
   });
   more.addEventListener("click", () => loadDocuments({ append: true }));
 

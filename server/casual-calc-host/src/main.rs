@@ -555,7 +555,8 @@ struct NewDoc {
 
 #[derive(Deserialize)]
 struct DocumentListQuery {
-    /// Optional case-insensitive title/id search. The list itself never
+    /// Optional case/accent-insensitive title search with bounded typo matching.
+    /// IDs keep substring matching for owner diagnostics. The list itself never
     /// contains filesystem paths or grant state.
     q: Option<String>,
     /// Page size, clamped to 1..=50 so a caller cannot turn the endpoint into
@@ -573,7 +574,118 @@ struct RecentDocument {
     last_modified: u64,
 }
 
-/// Owner-only recent list, sorted by the actual workbook's modification time.
+/// Strip Vietnamese/Latin accents and punctuation for a predictable owner search.
+///
+/// The browser's `String.normalize("NFD")` has no direct std equivalent here, so
+/// map the Latin characters users type for Vietnamese explicitly. Combining
+/// marks are ignored too, covering decomposed text from non-Windows keyboards.
+fn normalize_search_text(value: &str) -> String {
+    let mut normalized = String::new();
+    for ch in value.chars().take(256).flat_map(char::to_lowercase) {
+        if ('\u{0300}'..='\u{036f}').contains(&ch) {
+            continue;
+        }
+        let base = match ch {
+            'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ'
+            | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+            'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => {
+                'e'
+            }
+            'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+            'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ớ' | 'ờ'
+            | 'ở' | 'ỡ' | 'ợ' => 'o',
+            'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' => {
+                'u'
+            }
+            'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+            'đ' => 'd',
+            'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ü' => 'u',
+            other => other,
+        };
+        if base.is_alphanumeric() {
+            normalized.push(base);
+        } else if !normalized.is_empty() && !normalized.ends_with(' ') {
+            normalized.push(' ');
+        }
+    }
+    normalized.trim().to_owned()
+}
+
+/// Optimal-string-alignment distance, stopped by the caller's small bound.
+///
+/// Transposed adjacent letters count as one typo, as people expect from fuzzy
+/// name search. Callers only use this for short title tokens, not whole files.
+fn within_edit_distance(left: &str, right: &str, limit: usize) -> bool {
+    let a: Vec<char> = left.chars().collect();
+    let b: Vec<char> = right.chars().collect();
+    if a.len().abs_diff(b.len()) > limit {
+        return false;
+    }
+    let mut previous_previous: Vec<usize> = Vec::new();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut current = vec![0; b.len() + 1];
+        current[0] = i;
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            current[j] = (previous[j] + 1)
+                .min(current[j - 1] + 1)
+                .min(previous[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                current[j] = current[j].min(previous_previous[j - 2] + 1);
+            }
+        }
+        previous_previous = previous;
+        previous = current;
+    }
+    previous[b.len()] <= limit
+}
+
+/// Exact/prefix/substring results rank ahead of token matches; typo matches
+/// are last. This keeps fuzzy candidates from hiding an obvious exact name.
+fn search_rank(title: &str, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let title = normalize_search_text(title);
+    if title == query {
+        return Some(0);
+    }
+    if title.starts_with(query) {
+        return Some(1);
+    }
+    if title.contains(query) {
+        return Some(2);
+    }
+    let title_tokens: Vec<_> = title.split_whitespace().collect();
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let mut fuzzy = false;
+    for term in terms {
+        let exact = title_tokens.iter().any(|token| token.contains(term));
+        if exact {
+            continue;
+        }
+        let length = term.chars().count();
+        if !(4..=32).contains(&length) || term.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let limit = (length / 5).clamp(1, 2);
+        if !title_tokens
+            .iter()
+            .filter(|token| token.chars().count() <= 64)
+            .any(|token| within_edit_distance(term, token, limit))
+        {
+            return None;
+        }
+        fuzzy = true;
+    }
+    Some(if fuzzy { 4 } else { 3 })
+}
+
+/// Owner-only recent list, sorted by relevance, then actual workbook mtime.
 ///
 /// The metadata sidecar alone does not make a document valid: list only a
 /// well-formed `<id>.json` beside a real `<id>.xlsx`, where both ids agree.
@@ -586,7 +698,7 @@ async fn list_documents(
     let Ok(mut entries) = tokio::fs::read_dir(&config.store).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let needle = query.q.as_deref().unwrap_or("").trim().to_lowercase();
+    let needle = normalize_search_text(query.q.as_deref().unwrap_or("").trim());
     let mut documents = Vec::new();
     while let Ok(Some(entry)) = entries.next_entry().await {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -616,33 +728,39 @@ async fn list_documents(
         if !workbook_meta.is_file() {
             continue;
         }
-        if !needle.is_empty()
-            && !meta.title.to_lowercase().contains(&needle)
-            && !meta.id.to_lowercase().contains(&needle)
-        {
+        let Some(rank) = search_rank(&meta.title, &needle) else {
             continue;
-        }
+        };
         let last_modified = workbook_meta
             .modified()
             .ok()
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|age| age.as_millis().min(u64::MAX as u128) as u64)
             .unwrap_or(0);
-        documents.push(RecentDocument {
-            id: meta.id,
-            title: meta.title,
-            last_modified,
-        });
+        documents.push((
+            rank,
+            RecentDocument {
+                id: meta.id,
+                title: meta.title,
+                last_modified,
+            },
+        ));
     }
-    documents.sort_by(|a, b| {
-        b.last_modified
-            .cmp(&a.last_modified)
+    documents.sort_by(|(a_rank, a), (b_rank, b)| {
+        a_rank
+            .cmp(b_rank)
+            .then_with(|| b.last_modified.cmp(&a.last_modified))
             .then_with(|| a.id.cmp(&b.id))
     });
     let total = documents.len();
     let limit = query.limit.unwrap_or(10).clamp(1, 50);
     let offset = query.offset.unwrap_or(0).min(total);
-    let page: Vec<_> = documents.into_iter().skip(offset).take(limit).collect();
+    let page: Vec<_> = documents
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(_, document)| document)
+        .collect();
     Json(serde_json::json!({
         "documents": page,
         "total": total,

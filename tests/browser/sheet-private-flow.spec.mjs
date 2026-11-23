@@ -16,7 +16,7 @@ async function loginOwner(page) {
   await page.getByLabel("Mã truy cập").fill(OWNER_SECRET);
   await page.getByRole("button", { name: "Mở workspace" }).click();
   await expect(page).toHaveURL(`${HOST}/`);
-  await expect(page.getByRole("heading", { name: "Gần đây" })).toBeVisible();
+  await expect(page.locator("#query")).toBeVisible();
 }
 
 async function createDocument(page, title) {
@@ -49,6 +49,14 @@ async function readCell(page, row = 0, column = 0) {
   );
 }
 
+async function lastModified(page, id, title) {
+  return page.evaluate(async ({ id, title }) => {
+    const response = await fetch(`/api/documents?q=${encodeURIComponent(title)}&limit=50`);
+    const result = await response.json();
+    return result.documents.find((item) => item.id === id)?.last_modified ?? 0;
+  }, { id, title });
+}
+
 async function setCell(page, text, row = 0, column = 0) {
   return page.frameLocator("#frame").locator("#grid").evaluate(
     (_, [r, c, value]) => window.opencalcEditor.wasmApi().session_set_cell(0, r, c, value),
@@ -76,6 +84,43 @@ test("owner login opens a private home and recent search stays inside the viewpo
     await expect(page.locator("#more")).toBeHidden();
   } else await expect(page.locator("#recent a").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Bảng tính mới" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Tìm bảng tính" })).toHaveCount(0);
+  await expect(page.locator("#recent-heading")).toHaveClass(/visually-hidden/);
+  await expect(page.locator("#query")).toBeVisible();
+  const hierarchy = await page.evaluate(() => {
+    const actions = document.querySelector(".actions");
+    const query = document.querySelector("#query");
+    const recent = document.querySelector("#recent");
+    return !!(actions.compareDocumentPosition(query) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && !!(query.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(hierarchy).toBe(true);
+  await page.locator("#query").focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  const searchStyle = await page.locator("#query").evaluate((input) => ({
+    border: getComputedStyle(input).borderWidth,
+    outline: getComputedStyle(input).outlineStyle,
+    boxShadow: getComputedStyle(input).boxShadow,
+    keyboardFocus: input.matches(":focus-visible"),
+  }));
+  expect(searchStyle.border).toBe("0px");
+  expect(searchStyle.outline).toBe("none");
+  expect(searchStyle.boxShadow).toBe("none");
+  expect(searchStyle.keyboardFocus).toBe(true);
+  const chrome = await page.evaluate(() => {
+    const header = document.querySelector("header").getBoundingClientRect();
+    const locale = document.querySelector("#locale").getBoundingClientRect();
+    return {
+      newBackground: getComputedStyle(document.querySelector("#new")).backgroundColor,
+      localeRightGap: Math.abs(header.right - locale.right),
+    };
+  });
+  expect(chrome.newBackground, "new-sheet button starts with no fill").toBe("rgba(0, 0, 0, 0)");
+  expect(chrome.localeRightGap, "locale toggle hugs the right edge").toBeLessThanOrEqual(1);
+  await page.locator("#new").hover();
+  expect(await page.locator("#new").evaluate((el) => getComputedStyle(el).backgroundColor))
+    .toBe("rgb(243, 243, 243)");
   await expect(page.getByText("Reading this to decide whether to integrate?"))
     .toHaveCount(0);
 
@@ -96,13 +141,127 @@ test("owner login opens a private home and recent search stays inside the viewpo
   }
 
   const document = await createDocument(page, "Budget.xlsx");
+  const vietnamese = await createDocument(page, "Giá Gói PHCN Mới T9.xlsx");
   await page.goto(`${HOST}/`);
   await expect(page.getByRole("link", { name: /Budget\.xlsx/ })).toBeVisible();
-  await page.getByRole("button", { name: "Tìm bảng tính" }).click();
-  await page.getByLabel("Tìm theo tên bảng tính").fill("budget");
-  await page.getByRole("button", { name: "Tìm", exact: true }).click();
-  await expect(page.getByRole("link", { name: /Budget\.xlsx/ })).toBeVisible();
+  await page.locator("#query").fill("gia goi phcm moi t9");
+  await expect(page.getByRole("link", { name: /Giá Gói PHCN Mới T9\.xlsx/ })).toBeVisible();
+  await expect(page.locator("#recent a")).toHaveCount(1);
+  await expect(page.locator("#message")).toHaveText("");
+  await page.locator("#query").fill("phxnm t9");
+  await expect(page.getByText("Không tìm thấy bảng tính phù hợp.")).toBeVisible();
   expect(document.id).toBeTruthy();
+  expect(vietnamese.id).toBeTruthy();
+});
+
+test("owner renames inline; guest sees no rename affordance and cannot rename via API", async ({
+  page,
+  browser,
+}) => {
+  await loginOwner(page);
+  const document = await createDocument(page, "Before.xlsx");
+  await openDocument(page, document.open);
+
+  await page.locator("#title").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#rename-input")).toBeFocused();
+  expect(await page.locator("#rename-input").evaluate((el) => getComputedStyle(el).borderBottomWidth))
+    .toBe("0px"); // owner UAT: no underline while renaming
+  await page.locator("#rename-input").fill("Renamed.xlsx");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#title")).toHaveText("Renamed.xlsx");
+  const recent = await page.evaluate(async ({ id, title }) => {
+    const response = await fetch(`/api/documents?q=${encodeURIComponent(title)}&limit=50`);
+    const result = await response.json();
+    return result.documents.find((item) => item.id === id)?.title;
+  }, { id: document.id, title: "Renamed.xlsx" });
+  expect(recent).toBe("Renamed.xlsx");
+
+  await page.locator("#title").click();
+  await page.locator("#rename-input").fill("Do not keep.xlsx");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#title")).toHaveText("Renamed.xlsx");
+
+  const grant = await createShare(page, document.id, "view");
+  const guestContext = await browser.newContext();
+  try {
+    const guest = await guestContext.newPage();
+    await openDocument(guest, `/share#t=${grant.token}`);
+    await expect(guest.locator("#title")).not.toHaveAttribute("role", "button");
+    await expect(guest.locator("#rename-input")).toHaveCount(0);
+    const status = await guest.evaluate(async (id) => (await fetch(`/api/documents/${id}/rename`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "forbidden.xlsx" }),
+    })).status, document.id);
+    expect(status).toBe(401);
+  } finally {
+    await guestContext.close();
+  }
+});
+
+test("host dialogs dismiss on the backdrop, not when their content is clicked", async ({ page }) => {
+  await loginOwner(page);
+  const document = await createDocument(page, "Dialogs.xlsx");
+  await openDocument(page, document.open);
+
+  for (const [trigger, dialog] of [["#more", "#morebox"], ["#profile", "#profilebox"], ["#share", "#sharebox"]]) {
+    await page.locator(trigger).click();
+    await expect(page.locator(dialog)).toBeVisible();
+    const box = await page.locator(dialog).boundingBox();
+    await page.mouse.click(box.x + 4, box.y + 4);
+    await expect(page.locator(dialog)).toBeVisible();
+    await page.mouse.click(4, 4);
+    await expect(page.locator(dialog)).toBeHidden();
+    await expect(page.locator(trigger)).toBeFocused();
+  }
+  // Owner UAT round 4: the profile field is a plain line — no fill, no
+  // underline — and Save is a quiet text button like Close.
+  await page.locator("#profile").click();
+  await expect(page.locator("#profilebox")).toBeVisible();
+  const nameInput = page.locator("#myname");
+  expect(await nameInput.evaluate((el) => getComputedStyle(el).borderBottomWidth)).toBe("0px");
+  expect(await nameInput.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+  await expect(page.locator("#profile-save")).toHaveText("Lưu");
+  expect(await page.locator("#profile-save").evaluate((el) => getComputedStyle(el).backgroundColor))
+    .toBe("rgba(0, 0, 0, 0)");
+  await page.locator("#profilebox").evaluate((dialog) => dialog.close());
+});
+
+test("an acknowledged collaborative edit reloads without a leave prompt; pending edits remain guarded", async ({ page }) => {
+  await loginOwner(page);
+  const sheet = await createDocument(page, "Reload-safe.xlsx");
+  await openDocument(page, sheet.open);
+  const previousModified = await lastModified(page, sheet.id, "Reload-safe.xlsx");
+
+  await setCell(page, "persisted before reload");
+  await expect.poll(() => page.frameLocator("#frame").locator("#grid").evaluate(
+    () => window.opencalcEditor.wasmApi().collab_unacknowledged(),
+  )).toBe(false);
+  await expect.poll(() => lastModified(page, sheet.id, "Reload-safe.xlsx"), { timeout: 15_000 }).toBeGreaterThan(previousModified);
+  expect(await page.frameLocator("#frame").locator("html").evaluate(
+    () => window.opencalcEditor.shouldWarnBeforeUnload(),
+  )).toBe(false);
+
+  const dialogs = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await page.reload();
+  await page.waitForFunction(() => {
+    const frame = document.querySelector("#frame");
+    return typeof frame?.contentWindow?.opencalcEditor?.wasmApi === "function";
+  });
+  await expect(page.frameLocator("#frame").locator("#grid")).toBeVisible();
+  await expect.poll(() => readCell(page)).toBe("persisted before reload");
+  expect(dialogs).toEqual([]);
+
+  await page.frameLocator("#frame").locator("html").evaluate(() => window.opencalcEditor.stopCollaborating());
+  await setCell(page, "still pending locally");
+  expect(await page.frameLocator("#frame").locator("html").evaluate(
+    () => window.opencalcEditor.shouldWarnBeforeUnload(),
+  )).toBe(true);
 });
 
 test("an edit share link opens only its document, co-edits, and revoke blocks a new exchange", async ({
@@ -113,7 +272,48 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
   const first = await createDocument(page, "Shared.xlsx");
   const other = await createDocument(page, "Private.xlsx");
   await openDocument(page, first.open);
-  await expect(page.locator("#save-state")).toContainText("Tự động lưu");
+  await expect(page.locator("#save-state")).toHaveCount(0);
+  // Owner UAT 2026-11-23: the app icon before the title is the way back to
+  // the home list; presence circles live once, in the editor roster, and the
+  // profile circle and Share start unfilled like More.
+  const homeLink = page.locator("header .home");
+  await expect(homeLink).toHaveAttribute("href", "/");
+  await expect(homeLink.locator("img")).toBeVisible();
+  await expect(page.locator("#who")).toHaveCount(0);
+  const headerFills = await page.evaluate(() => ({
+    profile: getComputedStyle(document.getElementById("profile")).backgroundColor,
+    share: getComputedStyle(document.getElementById("share")).backgroundColor,
+  }));
+  expect(headerFills.profile).toBe("rgba(0, 0, 0, 0)");
+  expect(headerFills.share).toBe("rgba(0, 0, 0, 0)");
+  await page.locator("#share").hover();
+  expect(await page.locator("#share").evaluate((el) => getComputedStyle(el).backgroundColor))
+    .toBe("rgb(243, 243, 243)");
+  await expect(page.frameLocator("#frame").locator("#presence")).toBeHidden();
+  await expect(page.frameLocator("#frame").locator("#bottom-status")).toBeHidden();
+  const chrome = await page.frameLocator("#frame").locator("html").evaluate((root) => {
+    const style = getComputedStyle(root);
+    return {
+      accent: style.getPropertyValue("--oc-accent-color").trim(),
+      surface: style.getPropertyValue("--oc-surface-color").trim(),
+      selection: style.getPropertyValue("--oc-selection-color").trim(),
+    };
+  });
+  expect(chrome.accent).toBe("#111111");
+  expect(chrome.surface).toBe("#ffffff");
+  expect(chrome.selection).toContain("17, 17, 17");
+  const paletteModes = await page.frameLocator("#frame").locator("html").evaluate((root) => {
+    const editor = window.opencalcEditor;
+    const previous = editor.currentTheme();
+    editor.applyTheme("light");
+    const light = getComputedStyle(root).getPropertyValue("--oc-accent-color").trim();
+    editor.applyTheme("dark");
+    const dark = getComputedStyle(root).getPropertyValue("--oc-accent-color").trim();
+    editor.applyTheme(previous);
+    return { light, dark };
+  });
+  expect(paletteModes.light).toBe("#111111");
+  expect(paletteModes.dark).toBe("#f2f2f2");
   await page.screenshot({ path: testInfo.outputPath("sheet-owner-document-desktop.png") });
   for (const width of [320, 375, 768, 1280, 1440]) {
     await page.setViewportSize({ width, height: 812 });
@@ -128,7 +328,7 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
     if (width === 375) await page.screenshot({ path: testInfo.outputPath("sheet-owner-document-mobile.png") });
   }
   await page.setViewportSize({ width: 1280, height: 800 });
-  for (const selector of ["#profile", "#locale", "#share", "#more"]) {
+  for (const selector of ["#profile", "#share", "#more"]) {
     const box = await page.locator(selector).boundingBox();
     expect(box?.height, `${selector} is below the touch target`).toBeGreaterThanOrEqual(44);
   }
@@ -139,12 +339,36 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
   await expect(page.locator("#morebox")).toBeVisible();
   await expect(page.locator("#owner-download")).toBeVisible();
   await expect(page.locator("#history")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("sheet-more-options.png") });
+  const localeBox = await page.locator("#locale").boundingBox();
+  expect(localeBox?.height).toBeGreaterThanOrEqual(44);
   await page.keyboard.press("Escape");
   await expect(page.locator("#more")).toBeFocused();
 
   await page.locator("#share").click();
   await expect(page.locator("#sharebox")).toBeVisible();
+  await expect(page.locator("#share-warning")).toHaveCount(0);
   const link = (await page.locator("#link").textContent()).trim();
+  const copyButton = page.locator("#copy");
+  expect(await copyButton.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+  const copyBefore = await copyButton.boundingBox();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await copyButton.click();
+  await expect(copyButton).toHaveText("Đã sao chép");
+  const copyAfter = await copyButton.boundingBox();
+  expect(copyAfter?.width).toBe(copyBefore?.width);
+  expect(copyAfter?.height).toBe(copyBefore?.height);
+  await page.screenshot({ path: testInfo.outputPath("sheet-share-dialog-copied.png") });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    // The tailnet serves plain HTTP, so the async clipboard API is absent AND
+    // the page is not a secure context — reproduce both, not just the first.
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: false });
+  });
+  await copyButton.click();
+  await expect(copyButton).toHaveText("Đã sao chép");
+  await page.evaluate(() => { delete navigator.clipboard; delete window.isSecureContext; });
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
   expect(new URL(link).search).toBe("");
   expect(new URL(link).hash).toMatch(/^#t=[a-f0-9]{32,}$/);
 
@@ -206,6 +430,16 @@ test("a view grant has no owner/download controls and cannot download the workbo
     await expect(guest.locator("#share")).toHaveCount(0);
     await expect(guest.locator("#download")).toHaveCount(0);
     await expect(guest.locator("#history")).toHaveCount(0);
+    await expect(guest.locator("#more")).toBeVisible();
+    await guest.locator("#more").click();
+    await expect(guest.locator("#locale")).toBeVisible();
+    await expect(guest.locator("#history")).toHaveCount(0);
+    await guest.locator("#more-close").click();
+    await expect(guest.locator("#more")).toBeVisible();
+    await guest.locator("#more").click();
+    await expect(guest.locator("#locale")).toBeVisible();
+    await expect(guest.locator("#history")).toHaveCount(0);
+    await guest.locator("#more-close").click();
     const session = await guest.evaluate(async (id) => {
       const response = await fetch(`/api/documents/${id}/session`);
       return { status: response.status, body: await response.json() };

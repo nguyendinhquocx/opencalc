@@ -12,31 +12,39 @@
   body { display: flex; flex-direction: column; overflow: hidden; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .35rem; padding: .25rem .45rem; flex: none; }
   header .title { flex: 1 1 9rem; min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  header .title[role="button"] { cursor: text; }
+  .rename-input { flex: 1 1 9rem; min-width: 4rem; margin-right: auto; height: 40px; padding: .25rem .4rem;
+                  border: 0; border-radius: 0; background: #fff;
+                  color: inherit; font: inherit; font-weight: 600; }
+  .rename-input:focus-visible { outline: none; box-shadow: none; }
   button { font: inherit; color: inherit; border: 0; border-radius: .5rem; background: transparent; min-height: 44px; padding: .45rem .65rem; cursor: pointer; }
   button:hover { background: #f3f3f3; }
-  button.primary { background: #f2f2f2; font-weight: 550; }
   :focus-visible { outline: 2px solid #555; outline-offset: 2px; }
   #status:empty { display: none; }
   #status { flex: 0 1 auto; color: #666; font-size: .85rem; }
-  #save-state { flex: none; color: #666; font-size: .85rem; }
-  #who { flex: none; display: flex; gap: .25rem; align-items: center; min-height: 44px; }
-  .dot { width: 1.3rem; height: 1.3rem; border-radius: 50%; font-size: .65rem; color: #fff; background: #555;
-         display: grid; place-items: center; }
-  #profile { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; background: #f2f2f2; }
+  header .home { flex: none; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+                 border-radius: 50%; }
+  header .home:hover { background: #f3f3f3; }
+  header .home .mark { width: 1.25rem; height: 1.25rem; display: block; }
+  #profile { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
   #actions { display: flex; flex: 0 0 auto; gap: .15rem; align-items: center; }
   #frame { flex: 1 1 auto; min-height: 0; border: 0; width: 100%; }
   dialog { color: #111; background: #fff; border: 1px solid #e5e5e5; border-radius: .75rem; padding: 1rem; width: min(100% - 2rem, 30rem); max-height: 85vh; overflow: auto; box-shadow: 0 16px 40px rgba(0,0,0,.14); }
   dialog::backdrop { background: rgba(0,0,0,.22); }
   .share-link { margin: .65rem 0; font-family: ui-monospace, monospace; font-size: .8rem; color: #444;
                 overflow-wrap: anywhere; user-select: text; }
-  dialog input { width: 100%; min-height: 44px; font: inherit; padding: .5rem .65rem; margin: .6rem 0;
-                 border: 1px solid #dedede; border-radius: .5rem; background: #f7f7f7; color: inherit; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+                     clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  dialog input { width: 100%; min-height: 44px; font: inherit; padding: .5rem .1rem; margin: .6rem 0;
+                 border: 0; border-radius: 0; background: transparent; color: inherit; }
+  dialog input:focus, dialog input:focus-visible { outline: none; }
   .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; margin-top: .75rem; }
   .note { color: #666; font-size: .9rem; }
   #share-warning { margin: .65rem 0; }
   #versions { display: grid; gap: .35rem; margin: .75rem 0; }
   .version { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem; }
   #profilebox .profile-note { color: #666; font-size: .9rem; }
+  #copy { flex: 0 0 11rem; width: 11rem; white-space: nowrap; }
   @media (min-width: 48rem) {
     header { gap: .4rem .5rem; padding: .3rem .8rem; }
     header .title { flex: 1 1 auto; }
@@ -44,36 +52,35 @@
 </style>
 
 <header>
+  <a class="home" href="/" data-i18n-attr="aria-label:document.home" aria-label="Về trang chủ"><img class="mark" src="/editor/icons/table.svg" alt=""></a>
   <span class="title" id="title">…</span>
-  <span id="save-state" role="status" aria-live="polite" data-i18n="document.autoSave">Tự động lưu</span>
   <span id="status" role="status" aria-live="polite" data-i18n="document.connecting">Đang kết nối…</span>
-  <span id="who" aria-label="Người cùng bảng tính" data-i18n-attr="aria-label:document.collaborators"></span>
   <button id="profile" type="button" aria-haspopup="dialog" aria-controls="profilebox" data-i18n-attr="aria-label:document.profile">G</button>
-  <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">EN</button>
   <div id="actions">
-    <button id="share" class="primary" data-i18n="document.share">Chia sẻ</button>
+    <button id="share" type="button" data-i18n="document.share">Chia sẻ</button>
     <button id="more" type="button" aria-haspopup="dialog" aria-controls="morebox" data-i18n="document.more">Thêm</button>
   </div>
 </header>
 <iframe id="frame" title="Bảng tính" data-i18n-attr="title:history.name"></iframe>
 
 <dialog id="profilebox" aria-labelledby="profile-title">
-  <strong id="profile-title" data-i18n="profile.title">Tên hiển thị</strong>
-  <label for="myname" data-i18n="document.name">Tên mà người cùng tài liệu sẽ nhìn thấy</label>
+  <strong id="profile-title" class="visually-hidden" data-i18n="profile.title">Tên hiển thị</strong>
+  <label class="visually-hidden" for="myname" data-i18n="document.name">Tên mà người cùng tài liệu sẽ nhìn thấy</label>
   <input id="myname" data-i18n-attr="placeholder:document.namePlaceholder" autocomplete="name">
   <p class="profile-note" id="profile-note" role="status" aria-live="polite"></p>
   <div class="dialog-actions">
     <button id="profile-close" data-i18n="profile.close">Đóng</button>
-    <button id="profile-save" class="primary" data-i18n="profile.save">Lưu tên</button>
+    <button id="profile-save" data-i18n="profile.save">Lưu</button>
   </div>
 </dialog>
 
 <dialog id="morebox" aria-labelledby="more-title">
   <strong id="more-title" data-i18n="document.more">Thêm</strong>
   <div class="dialog-actions">
-    <button id="owner-download" data-i18n="document.download">Tải xuống</button>
-    <button id="history" data-i18n="document.history">Lịch sử</button>
-    <button id="more-close" data-i18n="share.close">Đóng</button>
+    <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">EN</button>
+    <button id="owner-download" type="button" data-i18n="document.download">Tải xuống</button>
+    <button id="history" type="button" data-i18n="document.history">Lịch sử</button>
+    <button id="more-close" type="button" data-i18n="share.close">Đóng</button>
   </div>
 </dialog>
 
@@ -87,12 +94,11 @@
 <dialog id="sharebox" aria-labelledby="share-title">
   <strong id="share-title" data-i18n="share.title">Chia sẻ bảng tính</strong>
   <p id="link" class="share-link" role="note"></p>
-  <p class="note" id="share-warning" data-i18n="share.warning">Ai có liên kết đều có thể mở theo quyền được cấp. Chỉ gửi cho đúng người.</p>
   <p class="note" id="share-note" role="status" aria-live="polite"></p>
   <div class="dialog-actions">
     <button id="revoke" data-i18n="share.revoke">Thu hồi liên kết</button>
     <button id="rotate" data-i18n="share.rotate">Tạo liên kết mới</button>
-    <button id="copy" class="primary" data-i18n="share.copy">Sao chép liên kết</button>
+    <button id="copy" data-i18n="share.copy">Sao chép liên kết</button>
     <button id="close" data-i18n="share.close">Đóng</button>
   </div>
 </dialog>
@@ -105,6 +111,18 @@
   const text = (key, values) => sheetMessage(key, locale, values);
   const id = location.pathname.split("/").pop();
   const status = document.getElementById("status");
+
+  // Native dialogs close on the backdrop but not when their own content is
+  // clicked. Check the pointer against the dialog rect so blank inner padding
+  // is not mistaken for an outside click.
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    });
+  }
 
   // A name per tab, so two windows of the same browser are two participants
   // with two cursors rather than one that teleports. A name the person actually
@@ -133,10 +151,16 @@
   document.getElementById("profile-close").addEventListener("click", () => profileBox.close());
   document.getElementById("profile-save").addEventListener("click", () => {
     const next = nameBox.value.trim();
-    if (next) localStorage.setItem("oc-name", next);
-    else localStorage.removeItem("oc-name");
+    profileNote.textContent = "";
+    try {
+      if (next) localStorage.setItem("oc-name", next);
+      else localStorage.removeItem("oc-name");
+    } catch {
+      profileNote.textContent = text("profile.saveError");
+      return;
+    }
     profileButton.textContent = (next || name).slice(0, 1).toLocaleUpperCase(locale);
-    profileNote.textContent = text("document.nameReload");
+    profileBox.close();
   });
 
   // Guarded, because everything below assumes a document. An unguarded `.json()`
@@ -156,33 +180,104 @@
     for (const id of ["share", "download"]) document.getElementById(id).disabled = true;
     throw why;
   }
-  document.getElementById("title").textContent = session.title;
+  const titleEl = document.getElementById("title");
+  titleEl.textContent = session.title;
 
   // Role-aware header (docs/104 matrix): an action a role cannot use is
-  // *hidden*, not rendered disabled — a disabled Share button tells a guest
-  // there is something to share, which is exactly the affordance they must
-  // not see.
+  // *hidden*, not rendered disabled. More remains available to both roles for
+  // Language; its other actions follow the owner/edit/view matrix.
   const isOwner = session.isOwner === true;
   const canDownload = isOwner || session.role === "edit";
-  const saveState = document.getElementById("save-state");
-  const actions = document.getElementById("actions");
   const moreButton = document.getElementById("more");
   const moreBox = document.getElementById("morebox");
+  moreButton.addEventListener("click", () => moreBox.showModal());
+  document.getElementById("more-close").addEventListener("click", () => moreBox.close());
   if (!isOwner) {
-    saveState.remove();
     document.getElementById("share").remove();
     const guestDownload = document.getElementById("owner-download");
-    if (canDownload) {
-      guestDownload.id = "download";
-      actions.insertBefore(guestDownload, moreButton);
-    } else {
-      guestDownload.remove();
-    }
-    moreButton.remove();
-    moreBox.remove();
-  } else {
-    moreButton.addEventListener("click", () => moreBox.showModal());
-    document.getElementById("more-close").addEventListener("click", () => moreBox.close());
+    if (canDownload) guestDownload.id = "download";
+    else guestDownload.remove();
+    document.getElementById("history").remove();
+  }
+
+  // Rename the host-owned workbook inline; guests see plain text, never a
+  // disabled owner affordance. Enter/blur saves, Escape cancels.
+  if (isOwner) {
+    titleEl.setAttribute("role", "button");
+    titleEl.tabIndex = 0;
+    const updateRenameLabel = () => titleEl.setAttribute(
+      "aria-label",
+      `${text("document.renameButton")}: ${titleEl.textContent}`,
+    );
+    updateRenameLabel();
+    document.addEventListener("sheet-locale-change", updateRenameLabel);
+    const beginRename = () => {
+      if (document.getElementById("rename-input")) return;
+      const original = titleEl.textContent;
+      const input = document.createElement("input");
+      input.id = "rename-input";
+      input.className = "rename-input";
+      input.value = original;
+      input.setAttribute("aria-label", text("document.renameLabel"));
+      titleEl.replaceWith(input);
+      input.focus();
+      input.select();
+      let done = false;
+      let saving = false;
+      const restore = (value = original, focus = false) => {
+        if (done) return;
+        done = true;
+        titleEl.textContent = value;
+        updateRenameLabel();
+        input.replaceWith(titleEl);
+        if (focus) titleEl.focus();
+      };
+      const save = async (focus = false) => {
+        if (done || saving) return;
+        const next = input.value.trim();
+        if (!next || next === original) {
+          restore(original, focus);
+          return;
+        }
+        saving = true;
+        input.disabled = true;
+        try {
+          const response = await fetch(`/api/documents/${encodeURIComponent(id)}/rename`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: next }),
+          });
+          if (!response.ok) throw new Error(String(response.status));
+          const result = await response.json();
+          restore(result.title || next, focus);
+        } catch {
+          saving = false;
+          input.disabled = false;
+          status.textContent = text("document.renameError");
+          input.focus();
+          input.select();
+        }
+      };
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          restore(original, true);
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          void save(true);
+        }
+      });
+      input.addEventListener("blur", () => setTimeout(() => {
+        if (!done && document.activeElement !== input) void save(false);
+      }, 0));
+    };
+    titleEl.addEventListener("click", beginRename);
+    titleEl.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        beginRename();
+      }
+    });
   }
 
   // The editor is loaded in an iframe so this page can keep its own chrome
@@ -206,7 +301,7 @@
   // (`UX-EMBED-02`), and it is the right answer — this host owns the
   // document. Named rather than inherited: a shipped product should not
   // change behaviour because a default moved underneath it.
-  frame.src = `/editor/editor.html?mode=embedded&fonts=/api/fonts&hide=header,localepicker&brand=Sheet&locale=${encodeURIComponent(locale)}`;
+  frame.src = `/editor/editor.html?mode=embedded&fonts=/api/fonts&hide=header,localepicker&brand=Sheet&palette=mono&locale=${encodeURIComponent(locale)}`;
   frame.addEventListener("load", async () => {
     const win = frame.contentWindow;
     // The editor's readiness contract is `#tb-status[data-engine]`, not its
@@ -259,18 +354,9 @@
         }
       },
       onPresence: () => {
-        const seen = new Map();
-        for (const p of editor.collaborators()) seen.set(p.client, p);
-        // oc-safe-html: clears the element; no markup is parsed.
-        document.getElementById("who").innerHTML = "";
-        for (const p of seen.values()) {
-          const d = document.createElement("span");
-          d.className = "dot";
-          d.style.background = p.color || "#4472c4";
-          d.title = p.name || "Someone";
-          d.textContent = (p.name || "?").slice(0, 1);
-          document.getElementById("who").appendChild(d);
-        }
+        // Presence lives once, in the editor's own roster below the ribbon
+        // tabs. Duplicating initial circles here made the header feel like a
+        // second app, and the owner asked for exactly one place (UAT 2026-11-23).
       },
     });
   });
@@ -280,8 +366,7 @@
   // The link's token travels in the **fragment**, so it never reaches any
   // server or access log (ADR-032). Minting again ("rotate") kills the old
   // link; revoke deletes the grant — new connections are refused from that
-  // moment, while an already-open socket ends when it disconnects, which the
-  // note in the dialog says plainly.
+  // moment, while an already-open socket ends when it disconnects (ADR-012).
   const box = document.getElementById("sharebox");
   const linkEl = document.getElementById("link");
   const shareNote = document.getElementById("share-note");
@@ -308,13 +393,55 @@
       box.showModal();
     });
   }
+  async function copyText(value) {
+    if (navigator.clipboard?.writeText && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch { /* use the user-gesture fallback below */ }
+    }
+    // Insecure-origin fallback (the tailnet serves plain HTTP, so the async
+    // clipboard API does not exist there). execCommand copies the *selection*,
+    // and a modal <dialog> makes everything outside it inert, so a textarea
+    // appended to <body> could select nothing and copy an empty clipboard
+    // while still reporting success. Two fixes: the textarea lives inside the
+    // open dialog, and a capturing `copy` listener writes the real payload
+    // through the ClipboardEvent, so what lands on the clipboard is the link
+    // itself rather than whatever selection survived.
+    const active = document.activeElement;
+    const container = box.open ? box : document.body;
+    const fallback = document.createElement("textarea");
+    fallback.value = value;
+    fallback.readOnly = true;
+    fallback.setAttribute("aria-hidden", "true");
+    Object.assign(fallback.style, { position: "fixed", inset: "0 auto auto -9999px", opacity: "0" });
+    container.append(fallback);
+    fallback.select();
+    const interceptor = (event) => {
+      event.clipboardData?.setData("text/plain", value);
+      event.preventDefault();
+    };
+    document.addEventListener("copy", interceptor, true);
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch {}
+    document.removeEventListener("copy", interceptor, true);
+    fallback.remove();
+    active?.focus?.();
+    return copied;
+  }
+  let copyTimer;
   document.getElementById("copy").addEventListener("click", async () => {
     const link = linkEl.textContent.trim();
     if (!link) return;
-    try { await navigator.clipboard.writeText(link); } catch {}
     const copy = document.getElementById("copy");
+    if (!(await copyText(link))) {
+      shareNote.textContent = text("share.copyError");
+      return;
+    }
+    shareNote.textContent = "";
     copy.textContent = text("share.copied");
-    setTimeout(() => { copy.textContent = text("share.copy"); }, 1500);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copy.textContent = text("share.copy"); }, 1500);
   });
   document.getElementById("rotate").addEventListener("click", async () => {
     try {
@@ -339,7 +466,7 @@
   // download button at all, so the listener attaches only when it exists.
   const downloadButton = document.getElementById(isOwner ? "owner-download" : "download");
   if (downloadButton) downloadButton.addEventListener("click", () => {
-    if (isOwner) moreBox.close();
+    if (moreBox.open) moreBox.close();
     // Downloads what the collaboration server has saved back, which is why the
     // callback matters: without it this is the file as it was uploaded.
     location.href = `/api/documents/${id}/download`;

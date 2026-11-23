@@ -912,6 +912,8 @@ const BRAND = (PARAMS.get("brand") || "OpenCalc").slice(0, 60);
 const ACCENT = /^#[0-9a-f]{3,8}$|^[a-z]{3,20}$/i.test(PARAMS.get("accent") || "")
   ? PARAMS.get("accent")
   : null;
+const PALETTE = PARAMS.get("palette") === "mono" ? "mono" : null;
+if (PALETTE) document.documentElement.dataset.palette = PALETTE;
 
 /// Chrome regions to hide, from `?hide=header,statusbar`.
 ///
@@ -11727,8 +11729,11 @@ function wireSettings() {
   // A window that changed size moved the gear; a panel still pinned to where it
   // used to be is the defect `anchorMenu()`'s callers already re-run for.
   window.addEventListener("resize", () => { if (!panel.hidden) place(); });
-  for (const b of qsa("#set-accent button")) {
-    b.addEventListener("click", () => applyAccent(b.dataset.c));
+  if (PALETTE === "mono") byId("set-accent")?.closest(".set-row")?.remove();
+  else {
+    for (const b of qsa("#set-accent button")) {
+      b.addEventListener("click", () => applyAccent(b.dataset.c));
+    }
   }
 
   const scroll = byId("set-scroll");
@@ -11750,7 +11755,7 @@ function wireSettings() {
   // reports, so the tick in that menu is right on the first open.
   applyTheme(localStorage.getItem("oc-theme") || "auto");
   const accent = localStorage.getItem("oc-accent");
-  if (accent) applyAccent(accent);
+  if (accent && PALETTE !== "mono") applyAccent(accent);
   const savedScroll = parseFloat(localStorage.getItem("oc-scroll"));
   setScroll(Number.isFinite(savedScroll) ? savedScroll : DEFAULT_SCROLL_DAMP, false);
 }
@@ -12323,20 +12328,32 @@ let instanceKey = "";
 /// realistic cause is a fetch that returned an error page and the symptom
 /// otherwise shows up much later looking like a renderer bug.
 
+export function shouldWarnBeforeUnload() {
+  if (!isDirty()) return false;
+  // In embedded Sheet mode, the collaboration server owns persistence. The
+  // local dirty counter never resets when its websocket ACKs, so use the
+  // engine's actual pending-op signal: an ACKed edit is safe to reload; an edit
+  // still buffered or unacknowledged keeps the native data-loss guard.
+  if (collabSession && wasm) {
+    try { return wasm.collab_unacknowledged(); } catch { return true; }
+  }
+  return true;
+}
+
 async function main() {
   bindElements();
   initializeI18n();
   if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = locale;
   setLocalePicker(!HIDDEN_CHROME.includes("localepicker"));
-  // The document lives in wasm memory and nowhere else — no autosave, no draft.
-  // Closing the tab, reloading, or pressing Back discarded it without a word.
-  //
-  // The browser decides the wording and ignores any we supply; all a page can
-  // do is say that there is something to lose. Nothing is shown when the
-  // document is clean, so this never becomes the dialog everybody clicks
-  // through without reading.
+  // Standalone files live in wasm memory until the person saves them, so an
+  // unacknowledged edit still needs the browser's leave warning. In a hosted
+  // collaborative document, however, `isDirty()` also stays true after the
+  // server has acknowledged the edit: the workbook is saved by the host, not by
+  // a local Download. Ask the collaboration engine's real pending-work signal
+  // instead, so a normal reload after the ACK is silent without hiding a chunk
+  // that has not reached the shared document yet.
   window.addEventListener("beforeunload", (e) => {
-    if (!isDirty()) return;
+    if (!shouldWarnBeforeUnload()) return;
     e.preventDefault();
     e.returnValue = "";
   });

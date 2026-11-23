@@ -501,3 +501,20 @@
 /* The File page covers the editor, not the host's page around it. */
 :host .editor-body.oc-chrome-ribbon { position: relative; }
 :host .rb-backstage { position: absolute; }
+
+/* ── Sheet mono chrome: owner UAT 2026-11-23 ──────────────────────────────
+ * The File rail reads as part of the page: white like the pane, with the open
+ * page marked by a quiet gray instead of the accent-tinted rail and a solid
+ * black pill. The open ribbon tab loses its underline; weight alone marks it.
+ * Scoped to mono so standalone OpenCalc keeps its accent rail. */
+:root[data-palette="mono"] .rb-rail,
+:host([data-palette="mono"]) .rb-rail { background: var(--oc-surface-color); border-right: 0; }
+:root[data-palette="mono"] .rb-rail-item.is-on,
+:host([data-palette="mono"]) .rb-rail-item.is-on {
+  background: var(--oc-selection-color);
+  color: var(--oc-text-color);
+}
+:root[data-palette="mono"] .rb-rail-item.is-on .rb-ico,
+:host([data-palette="mono"]) .rb-rail-item.is-on .rb-ico { color: var(--oc-icon-color); }
+:root[data-palette="mono"] .oc-chrome-ribbon .rb-tab.is-on,
+:host([data-palette="mono"]) .oc-chrome-ribbon .rb-tab.is-on { box-shadow: none; }
