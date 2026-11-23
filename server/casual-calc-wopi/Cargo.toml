@@ -16,6 +16,7 @@ base64 = "0.22"
 # format — and one crate that already agrees with the editor about all three is
 # better than three crates and a second copy of the table (`WOPI-05`).
 casual-calc-sdk = { path = "../../crates/casual-calc-sdk" }
+casual-calc-secrets = { path = "../casual-calc-secrets" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }

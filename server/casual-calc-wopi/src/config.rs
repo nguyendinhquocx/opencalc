@@ -68,7 +68,7 @@ impl Config {
     /// panicked so the process can print one line an operator can act on.
     pub fn from_env() -> Result<Self, String> {
         let public_url = required("OPENCALC_WOPI_PUBLIC_URL")?;
-        let secret = required("OPENCALC_SHARED_SECRET")?;
+        let secret = shared_secret()?;
         if secret.len() < 16 {
             return Err(
                 "OPENCALC_SHARED_SECRET is shorter than 16 bytes, which is not a secret".to_owned(),
@@ -166,6 +166,16 @@ impl Config {
         } else {
             Err(format!("{host} is not in OPENCALC_WOPI_ALLOWED_HOSTS"))
         }
+    }
+}
+
+fn shared_secret() -> Result<String, String> {
+    // `OPENCALC_SHARED_SECRET_FILE` is preferred in deployments: an inline env
+    // var leaks through `docker inspect`. Both set at once is refused.
+    match casual_calc_secrets::env_secret("OPENCALC_SHARED_SECRET") {
+        Ok(Some(secret)) => Ok(secret),
+        Ok(None) => Err("OPENCALC_SHARED_SECRET is not set".to_owned()),
+        Err(why) => Err(why.to_string()),
     }
 }
 

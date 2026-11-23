@@ -20,7 +20,9 @@ services:
     environment:
       OPENCALC_HOST_BIND: 0.0.0.0:8080
       OPENCALC_STORE: /data
-      OPENCALC_SHARED_SECRET: ${OPENCALC_SHARED_SECRET:?set it in .env — see .env.example}
+      # Signing key travels as a mounted file, never an inline env var:
+      # inline values leak through `docker inspect` (see ADR-032/SHEET-10).
+      OPENCALC_SHARED_SECRET_FILE: /run/secrets/opencalc-shared
       OPENCALC_AUDIENCE: ${OPENCALC_AUDIENCE:-opencalc-demo}
       # Left empty on purpose: the host derives the socket address from the
       # request the browser just made, so a share link works wherever it is
@@ -44,6 +46,8 @@ services:
       OPENCALC_FONT_DIR: /fonts
     volumes:
       - documents:/data
+      # Signing key file (ADR-032/SHEET-10): mounted read-only, never inline.
+      - ${OPENCALC_SHARED_SECRET_HOST_PATH:?set OPENCALC_SHARED_SECRET_HOST_PATH in .env}:/run/secrets/opencalc-shared:ro
       # `:ro` because the renderer only ever reads these, and read-only is the
       # honest declaration of that.
       - ./fonts:/fonts:ro
@@ -62,7 +66,9 @@ services:
       dockerfile: server/casual-calc-collab-server/Dockerfile
     environment:
       OPENCALC_BIND: 0.0.0.0:8443
-      OPENCALC_SHARED_SECRET: ${OPENCALC_SHARED_SECRET:?set it in .env — see .env.example}
+      # Signing key travels as a mounted file, never an inline env var:
+      # inline values leak through `docker inspect` (see ADR-032/SHEET-10).
+      OPENCALC_SHARED_SECRET_FILE: /run/secrets/opencalc-shared
       OPENCALC_AUDIENCE: ${OPENCALC_AUDIENCE:-opencalc-demo}
       # The demo talks plain HTTP on a private network. Both of these are the
       # "local development only" cases the server documents, and neither is on
@@ -74,6 +80,8 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     expose:
       - "8443"
+    volumes:
+      - ${OPENCALC_SHARED_SECRET_HOST_PATH:?set OPENCALC_SHARED_SECRET_HOST_PATH in .env}:/run/secrets/opencalc-shared:ro
     depends_on:
       host:
         condition: service_healthy
@@ -115,7 +123,9 @@ services:
       # puts in front of a user — a server-side request forgery with a friendly
       # interface. Set it to the file stores you integrate with.
       OPENCALC_WOPI_ALLOWED_HOSTS: ${OPENCALC_WOPI_ALLOWED_HOSTS:-nextcloud.local}
-      OPENCALC_SHARED_SECRET: ${OPENCALC_SHARED_SECRET:?set it in .env — see .env.example}
+      # Signing key travels as a mounted file, never an inline env var:
+      # inline values leak through `docker inspect` (see ADR-032/SHEET-10).
+      OPENCALC_SHARED_SECRET_FILE: /run/secrets/opencalc-shared
       OPENCALC_AUDIENCE: ${OPENCALC_AUDIENCE:-opencalc-demo}
       OPENCALC_COLLAB_URL: ${OPENCALC_COLLAB_URL:-/collab}
       OPENCALC_EDITOR_URL: ${OPENCALC_EDITOR_URL:-/editor/editor.html}
@@ -126,6 +136,8 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "${OPENCALC_WOPI_PORT:-8090}:8090"
+    volumes:
+      - ${OPENCALC_SHARED_SECRET_HOST_PATH:?set OPENCALC_SHARED_SECRET_HOST_PATH in .env}:/run/secrets/opencalc-shared:ro
     # Long enough to release every WOPI lock this node holds. A lock left
     # behind makes somebody's file read-only in their own file store until
     # WOPI's 30-minute expiry.

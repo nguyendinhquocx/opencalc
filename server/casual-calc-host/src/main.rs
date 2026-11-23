@@ -1453,8 +1453,16 @@ async fn main() {
         store: std::env::var("OPENCALC_STORE")
             .unwrap_or_else(|_| "/data".to_owned())
             .into(),
-        secret: std::env::var("OPENCALC_SHARED_SECRET")
-            .unwrap_or_else(|_| "dev-secret-change-me".to_owned()),
+        secret: match casual_calc_secrets::env_secret("OPENCALC_SHARED_SECRET") {
+            Ok(Some(secret)) => secret,
+            // Dev default stays for local-only sandboxes; the collab server
+            // refuses it before any public exposure (see its startup checks).
+            Ok(None) => "dev-secret-change-me".to_owned(),
+            Err(why) => {
+                tracing::error!(%why, "OPENCALC_SHARED_SECRET is misconfigured");
+                std::process::exit(1);
+            }
+        },
         internal_base: std::env::var("OPENCALC_HOST_INTERNAL")
             .unwrap_or_else(|_| "http://host:8080".to_owned()),
         max_versions: std::env::var("OPENCALC_MAX_VERSIONS")
