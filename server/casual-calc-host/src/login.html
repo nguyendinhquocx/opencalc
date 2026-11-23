@@ -7,28 +7,48 @@
 <link rel="icon" type="image/svg+xml" href="/editor/icons/table.svg">
 <style>
   :root { color-scheme: light dark; }
-  body { font: 15px/1.55 system-ui, sans-serif; max-width: 22rem; margin: 20vh auto; padding: 0 1.25rem; }
-  h1 { font-size: 1.35rem; margin: 0 0 .35rem; }
-  p.lede { opacity: .7; margin: 0 0 1.25rem; }
-  label { display: block; font-size: .88rem; opacity: .8; margin-bottom: .3rem; }
-  input { width: 100%; box-sizing: border-box; min-height: 44px; font: inherit; padding: .55rem .7rem;
-          border: 1px solid #8886; border-radius: .45rem; background: transparent; color: inherit; }
-  button { font: inherit; min-height: 44px; margin-top: .8rem; padding: .55rem 1.1rem; border-radius: .45rem;
-           border: 1px solid transparent; background: #1a1a1a; color: #fff; cursor: pointer; }
-  @media (prefers-color-scheme: dark) { button { background: #eee; color: #111; } }
-  #err { color: #b3261e; min-height: 1.3em; font-size: .9rem; margin-top: .6rem; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.55 system-ui, sans-serif; margin: 0; min-height: 100svh;
+         display: grid; place-items: center; padding: 2rem 1.5rem; }
+  main { width: 100%; max-width: 20.5rem; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.4rem; }
+  .mark { width: 1.5rem; height: 1.5rem; display: block; }
+  .title { display: flex; align-items: center; gap: .55rem; }
+  h1 { font-size: 1.3rem; margin: 0; letter-spacing: -.01em; }
+  #locale { font: inherit; font-size: .85rem; min-height: 44px; padding: .3rem .55rem;
+            border: 0; border-radius: .45rem; background: transparent; color: inherit;
+            opacity: .65; cursor: pointer; }
+  #locale:hover { opacity: 1; background: color-mix(in srgb, currentColor 8%, transparent); }
+  p.lede { opacity: .68; margin: 0 0 1.5rem; text-wrap: pretty; }
+  label { display: block; font-size: .88rem; opacity: .8; margin-bottom: .35rem; }
+  input { width: 100%; min-height: 44px; font: inherit; padding: .55rem .7rem;
+          border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+          border-radius: .55rem; background: color-mix(in srgb, currentColor 4%, transparent); color: inherit; }
+  input:focus { outline: 2px solid currentColor; outline-offset: 1px; }
+  button[type="submit"] { font: inherit; width: 100%; min-height: 44px; margin-top: .9rem;
+                          padding: .6rem 1.1rem; border-radius: .55rem; border: 1px solid transparent;
+                          background: #1a1a1a; color: #fff; cursor: pointer; }
+  button[type="submit"]:hover { background: #000; }
+  @media (prefers-color-scheme: dark) { button[type="submit"] { background: #eee; color: #111; }
+                                        button[type="submit"]:hover { background: #fff; } }
+  #err { color: #b3261e; min-height: 1.3em; font-size: .9rem; margin: .6rem 0 0; }
 </style>
-<header style="display:flex;align-items:center;justify-content:space-between">
-  <h1 data-i18n="brand.name">Sheet</h1>
-  <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">English</button>
-</header>
-<p class="lede" data-i18n="login.description">Không gian làm việc riêng. Nhập mã truy cập để tiếp tục.</p>
-<form id="owner-login">
-  <label for="secret" data-i18n="login.secret">Mã truy cập</label>
-  <input id="secret" name="secret" type="password" autocomplete="current-password" required>
-  <button type="submit" data-i18n="login.submit">Mở workspace</button>
-  <p id="err" role="alert" aria-live="polite"></p>
-</form>
+<main>
+  <header>
+    <div class="title">
+      <img class="mark" src="/editor/icons/table.svg" alt="">
+      <h1 data-i18n="brand.name">Sheet</h1>
+    </div>
+    <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">English</button>
+  </header>
+  <p class="lede" data-i18n="login.description">Không gian làm việc riêng. Nhập mã truy cập để tiếp tục.</p>
+  <form id="owner-login">
+    <label for="secret" data-i18n="login.secret">Mã truy cập</label>
+    <input id="secret" name="secret" type="password" autocomplete="current-password" required>
+    <button type="submit" data-i18n="login.submit">Mở workspace</button>
+    <p id="err" role="alert" aria-live="polite"></p>
+  </form>
+</main>
 <script type="module">
   import { applySheetLocale, currentSheetLocale, sheetMessage } from "/editor/sheet.i18n.js";
 
