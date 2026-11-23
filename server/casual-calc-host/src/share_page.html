@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sheet</title>
+<link rel="icon" type="image/svg+xml" href="/editor/icons/table.svg">
+<style>
+  :root { color-scheme: light; font: 15px/1.55 system-ui, sans-serif; color: #111; background: #fff; }
+  body { max-width: 26rem; margin: 20vh auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.25rem; font-weight: 600; }
+  p { color: #666; }
+  header { display: flex; align-items: center; justify-content: space-between; }
+  button { min-height: 44px; border: 0; border-radius: .5rem; padding: .5rem .8rem; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button:hover { background: #f3f3f3; }
+  :focus-visible { outline: 2px solid #4a4a4a; outline-offset: 2px; }
+</style>
+<header>
+  <h1 data-i18n="brand.name">Sheet</h1>
+  <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">EN</button>
+</header>
+<p id="note" role="status" aria-live="polite" data-i18n="share.opening">Đang mở liên kết…</p>
+<script type="module">
+  import { applySheetLocale, currentSheetLocale, sheetMessage } from "/editor/sheet.i18n.js";
+
+  let locale = applySheetLocale(currentSheetLocale());
+  document.getElementById("locale").addEventListener("click", () => {
+    locale = applySheetLocale(locale === "vi" ? "en-US" : "vi");
+    note.textContent = sheetMessage("share.opening", locale);
+  });
+  const note = document.getElementById("note");
+  const denied = () => { note.textContent = sheetMessage("document.denied", locale); };
+  const match = location.hash.match(/t=([A-Za-z0-9]+)/);
+  if (!match) {
+    denied();
+  } else {
+    // Fragment is never sent to the server. Erase it before any further action.
+    history.replaceState(null, "", location.pathname);
+    try {
+      const response = await fetch("/share/exchange", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token: match[1] }),
+      });
+      if (response.ok) {
+        const result = await response.json();
+        location.replace(`/d/${encodeURIComponent(result.document)}`);
+      } else {
+        denied();
+      }
+    } catch {
+      note.textContent = sheetMessage("document.serverError", locale);
+    }
+  }
+</script>
+</html>

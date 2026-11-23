@@ -206,10 +206,7 @@ async fn document_list_includes_mcp_created_and_saved_workbooks() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["documents"][0]["id"], id);
     assert_eq!(json["documents"][0]["title"], title);
-    assert_eq!(
-        json["documents"][0]["last_modified"].as_u64().unwrap() > 1_000_000,
-        true
-    );
+    assert!(json["documents"][0]["last_modified"].as_u64().unwrap() > 1_000_000);
 }
 
 /// **Search and offset keep each page bounded while exposing whether more exist.**

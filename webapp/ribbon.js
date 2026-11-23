@@ -15,6 +15,7 @@
 // is clicked, and the popup it opens is re-anchored under the ribbon button.
 
 import { command, run, all as allCommands } from "./commands.js";
+import { t } from "./editor.i18n.js";
 import { TABS, FILE_RAIL, OPTIONS_COMMANDS, DESCRIPTIONS, QAT_KEYTIPS, TOP_KEYTIPS, menuIds } from "./ribbon.model.js";
 
 const LAYOUT_KEY = "oc.ribbon.layout";
@@ -96,6 +97,24 @@ function h(tag, cls, text) {
 /// "Bold (Ctrl+B)" → "Bold". The model carries Excel's tooltip; the visible
 /// label, when labels are on, is the part before the shortcut.
 const shortLabel = (s) => s.replace(/\s*\(.*\)\s*$/, "");
+const commandLabel = (id, source) => t(`command.${id}`, source);
+const tipLabel = (id, source) => t(`tip.${id}`, source);
+const slug = (source) => source.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const ribbonLabel = (kind, id, source) => t(`ribbon.${kind}.${id}`, source);
+
+function keyedText(node, key, fallback) {
+  node.dataset.rbI18nKey = key;
+  node.dataset.rbI18nFallback = fallback;
+  node.textContent = t(key, fallback);
+  return node;
+}
+
+function keyedAttribute(node, attribute, key, fallback) {
+  node.dataset.rbI18nAttr = attribute;
+  node.dataset.rbI18nAttrKey = key;
+  node.dataset.rbI18nAttrFallback = fallback;
+  node.setAttribute(attribute, t(key, fallback));
+}
 
 /* ── One shell per editor ───────────────────────────────────────────────
  *
@@ -242,11 +261,18 @@ function createShell({ root, host, editor }) {
   }
 
   /// The row a menu draws for one runnable thing.
-  function menuItem(label, { shortcut, disabled, checked, title, onRun }) {
-    const b = h("button", "rb-pop-item", label);
+  function menuItem(label, { id, shortcut, disabled, checked, title, titleKey, titleFallback, onRun }) {
+    const b = h("button", "rb-pop-item");
     b.type = "button";
     b.setAttribute("role", "menuitem");
-    if (title) b.title = title;
+    const text = h("span", "rb-pop-label");
+    if (id) keyedText(text, `command.${id}`, label);
+    else text.textContent = label;
+    b.appendChild(text);
+    if (title) {
+      if (titleKey) keyedAttribute(b, "title", titleKey, titleFallback || title);
+      else b.title = title;
+    }
     if (shortcut) b.appendChild(h("span", "rb-pop-key", shortcut));
     if (disabled) b.disabled = true;
     if (checked) b.setAttribute("aria-checked", "true");
@@ -273,10 +299,15 @@ function createShell({ root, host, editor }) {
       sep();
       if (typeof it === "string") {
         const c = command(it);
-        const b = menuItem(c.label || it, {
+        const label = commandLabel(it, c.label || it);
+        const b = menuItem(label, {
+          id: it,
           shortcut: c.shortcut,
           disabled: c.enabled && !c.enabled(),
           checked: c.checked && c.checked(),
+          title: tipLabel(it, c.description || DESCRIPTIONS[it] || ""),
+          titleKey: `tip.${it}`,
+          titleFallback: c.description || DESCRIPTIONS[it] || "",
           onRun: () => run(it),
         });
         b.dataset.cmd = it;
@@ -307,12 +338,15 @@ function createShell({ root, host, editor }) {
   /// A row that opens a cascading submenu to its side: on hover, as in Excel's
   /// menus, and on click or →, for a touch screen and the keyboard.
   function subMenuItem(list, spec) {
-    const b = h("button", "rb-pop-item rb-pop-subitem", spec.label);
+    const b = h("button", "rb-pop-item rb-pop-subitem");
     b.type = "button";
     b.setAttribute("role", "menuitem");
     b.setAttribute("aria-haspopup", "true");
     b.setAttribute("aria-expanded", "false");
     b.dataset.sub = spec.label;
+    const text = h("span", "rb-pop-label");
+    keyedText(text, `ribbon.menu.${slug(spec.label)}`, spec.label);
+    b.appendChild(text);
     b.appendChild(icon("chevron_right", 10));
     const open = () => {
       if (b._sub?.isConnected) return;
@@ -322,7 +356,7 @@ function createShell({ root, host, editor }) {
       }
       const sub = h("div", "popmenu rb-pop rb-pop-sub");
       sub.setAttribute("role", "menu");
-      sub.setAttribute("aria-label", spec.label);
+      sub.setAttribute("aria-label", ribbonLabel("menu", slug(spec.label), spec.label));
       // Beside the row, flipped to the left when there is no room on the
       // right, and clamped to the window like the editor's own submenus.
       const position = () => {
@@ -509,8 +543,14 @@ function createShell({ root, host, editor }) {
     drop.type = "button";
     drop.dataset.splitOf = spec.id;
     // A ScreenTip, not a native title: two tips must never show (XL-UX-008).
-    describe(drop, `${shortLabel(spec.label)} options`, descriptionOf(spec.id));
-    drop.setAttribute("aria-label", `${shortLabel(spec.label)} options`);
+    const translated = commandLabel(spec.id, spec.label);
+    const options = t("ribbon.options", `Show options for ${shortLabel(spec.label)}`).replace("%{label}", shortLabel(translated));
+    describe(drop, options, tipLabel(spec.id, descriptionOf(spec.id)));
+    keyedAttribute(drop, "aria-label", `ribbon.options.${spec.id}`, options);
+    drop.dataset.rbI18nTipKey = `ribbon.options.${spec.id}`;
+    drop.dataset.rbI18nTipFallback = options;
+    drop.dataset.rbI18nDescKey = `tip.${spec.id}`;
+    drop.dataset.rbI18nDescFallback = descriptionOf(spec.id);
     drop.setAttribute("aria-haspopup", "true");
     drop.setAttribute("aria-expanded", "false");
     const label = face.querySelector(".rb-label");
@@ -532,11 +572,20 @@ function createShell({ root, host, editor }) {
     b.type = "button";
     b.dataset.cmd = spec.id;
     b.dataset.ocProxy = spec.id;   // forwards to this command; never owns it
-    describe(b, spec.label, descriptionOf(spec.id));
+    const label = commandLabel(spec.id, spec.label);
+    describe(b, label, tipLabel(spec.id, descriptionOf(spec.id)));
+    b.dataset.rbI18nTipKey = `command.${spec.id}`;
+    b.dataset.rbI18nTipFallback = spec.label;
+    b.dataset.rbI18nDescKey = `tip.${spec.id}`;
+    b.dataset.rbI18nDescFallback = descriptionOf(spec.id);
     if (spec.tip) b.dataset.keytip = spec.tip;
-    b.setAttribute("aria-label", shortLabel(spec.label));
+    keyedAttribute(b, "aria-label", `command.${spec.id}`, shortLabel(label));
     b.appendChild(icon(spec.icon, size === "l" ? 24 : 16));
-    if (size === "l") b.appendChild(h("span", "rb-label", shortLabel(spec.label)));
+    if (size === "l") {
+      const text = h("span", "rb-label");
+      keyedText(text, `command.${spec.id}`, shortLabel(spec.label));
+      b.appendChild(text);
+    }
     const drops = spec.menu || spec.popup;
     if (drops) { b.appendChild(caret()); b.setAttribute("aria-haspopup", "true"); b.setAttribute("aria-expanded", "false"); }
     b.addEventListener("click", (e) => {
@@ -590,10 +639,17 @@ function createShell({ root, host, editor }) {
     const input = h("input", "rb-combo-input");
     input.type = "text";
     input.spellcheck = false;
-    input.setAttribute("aria-label", spec.label);
+    const label = commandLabel(spec.id, spec.label);
+    keyedAttribute(input, "aria-label", `command.${spec.id}`, label);
     // On the box and on the frame round it, so the caret has the tip too.
-    describe(input, spec.label, descriptionOf(spec.id));
-    describe(wrap, spec.label, descriptionOf(spec.id));
+    describe(input, label, tipLabel(spec.id, descriptionOf(spec.id)));
+    describe(wrap, label, tipLabel(spec.id, descriptionOf(spec.id)));
+    for (const node of [input, wrap]) {
+      node.dataset.rbI18nTipKey = `command.${spec.id}`;
+      node.dataset.rbI18nTipFallback = spec.label;
+      node.dataset.rbI18nDescKey = `tip.${spec.id}`;
+      node.dataset.rbI18nDescFallback = descriptionOf(spec.id);
+    }
     if (spec.tip) input.dataset.keytip = spec.tip;
     input.dataset.cmd = spec.id;
     input.dataset.ocProxy = spec.id;
@@ -601,7 +657,8 @@ function createShell({ root, host, editor }) {
     const btn = h("button", "rb-combo-caret");
     btn.type = "button";
     btn.tabIndex = -1;
-    btn.setAttribute("aria-label", `Show ${spec.label.toLowerCase()} list`);
+    const showLabel = t(`ribbon.show-list.${spec.id}`, `Show ${spec.label.toLowerCase()} list`);
+    keyedAttribute(btn, "aria-label", `ribbon.show-list.${spec.id}`, showLabel);
     btn.appendChild(caret());
     wrap.append(input, btn);
     if (!c) { wrap.hidden = true; return wrap; }
@@ -657,8 +714,13 @@ function createShell({ root, host, editor }) {
     for (const r of spec.rows) {
       const row = h("div", "rb-row");
       for (const it of r) {
-        row.appendChild(it.kind === "combo" ? combo(it) : it.kind === "check" ? check(it)
-          : it.kind === "heading" ? h("div", "rb-heading", it.label) : button(it, "s"));
+        if (it.kind === "combo") row.appendChild(combo(it));
+        else if (it.kind === "check") row.appendChild(check(it));
+        else if (it.kind === "heading") {
+          const heading = h("div", "rb-heading");
+          keyedText(heading, `ribbon.heading.${slug(it.label)}`, it.label);
+          row.appendChild(heading);
+        } else row.appendChild(button(it, "s"));
       }
       col.appendChild(row);
     }
@@ -675,8 +737,17 @@ function createShell({ root, host, editor }) {
     b.dataset.ocProxy = spec.id;
     b.setAttribute("role", "checkbox");
     b.setAttribute("aria-checked", "false");
-    describe(b, spec.title || spec.label, descriptionOf(spec.id));
-    b.append(h("span", "rb-check-box"), h("span", "rb-check-label", spec.label));
+    const label = commandLabel(spec.id, spec.label);
+    const title = commandLabel(spec.id, spec.title || spec.label);
+    describe(b, title, tipLabel(spec.id, descriptionOf(spec.id)));
+    b.dataset.rbI18nTipKey = `command.${spec.id}`;
+    b.dataset.rbI18nTipFallback = spec.title || spec.label;
+    b.dataset.rbI18nDescKey = `tip.${spec.id}`;
+    b.dataset.rbI18nDescFallback = descriptionOf(spec.id);
+    b.append(h("span", "rb-check-box"));
+    const labelNode = h("span", "rb-check-label");
+    keyedText(labelNode, `command.${spec.id}`, spec.label);
+    b.appendChild(labelNode);
     b.addEventListener("click", (e) => { e.stopPropagation(); closePop(); run(spec.id); queueSync(); });
     if (!command(spec.id)) b.hidden = true;
     sync.add(() => {
@@ -691,22 +762,31 @@ function createShell({ root, host, editor }) {
     return b;
   }
 
-  function group(spec) {
+  function group(spec, tabId) {
     const g = h("div", "rb-group");
+    const groupKey = `ribbon.group.${tabId}.${slug(spec.label)}`;
+    const groupLabel = t(groupKey, spec.label);
     g.setAttribute("role", "group");
-    g.setAttribute("aria-label", spec.label);
+    keyedAttribute(g, "aria-label", groupKey, spec.label);
     g.dataset.fold = String(spec.fold ?? 99);
     const items = h("div", "rb-items");
     for (const it of spec.items) items.appendChild(it.kind === "large" ? button(it, "l") : rows(it));
     const cap = h("div", "rb-cap");
-    cap.appendChild(h("span", "rb-cap-text", spec.label));
+    const caption = h("span", "rb-cap-text");
+    keyedText(caption, groupKey, spec.label);
+    cap.appendChild(caption);
     g.append(items, cap);
     if (spec.launcher && command(spec.launcher)) {
       const l = h("button", "rb-launch");
       l.type = "button";
       // Excel's launcher ScreenTip names the group's settings, Title Case.
-      l.setAttribute("aria-label", `${spec.label} Settings`);
-      describe(l, `${spec.label} Settings`, `Open ${command(spec.launcher).label || "the dialog"} for more ${spec.label.toLowerCase()} options.`);
+      const settings = t("ribbon.group.settings", "%{label} Settings").replace("%{label}", groupLabel);
+      keyedAttribute(l, "aria-label", `${groupKey}.settings`, settings);
+      describe(l, settings, t(`tip.${spec.launcher}`, `Open ${command(spec.launcher).label || "the dialog"} for more ${spec.label.toLowerCase()} options.`));
+      l.dataset.rbI18nTipKey = `${groupKey}.settings`;
+      l.dataset.rbI18nTipFallback = settings;
+      l.dataset.rbI18nDescKey = `tip.${spec.launcher}`;
+      l.dataset.rbI18nDescFallback = `Open ${command(spec.launcher).label || "the dialog"} for more ${spec.label.toLowerCase()} options.`;
       if (spec.launcherTip) { l.dataset.keytip = spec.launcherTip; l.dataset.keytipRef = `launcher:${spec.label}`; }
       l.appendChild(icon("arrow_down", 10));
       l.addEventListener("click", (e) => { e.stopPropagation(); closePop(); run(spec.launcher); });
@@ -715,12 +795,18 @@ function createShell({ root, host, editor }) {
     // The folded form: one large button that drops the group's own contents.
     const folded = h("button", "rb-btn rb-l rb-folded");
     folded.type = "button";
-    describe(folded, spec.label, `Show the commands in the ${spec.label} group.`);
+    describe(folded, groupLabel, t(`${groupKey}.tip`, `Show the commands in the ${spec.label} group.`));
+    folded.dataset.rbI18nTipKey = groupKey;
+    folded.dataset.rbI18nTipFallback = spec.label;
+    folded.dataset.rbI18nDescKey = `${groupKey}.tip`;
+    folded.dataset.rbI18nDescFallback = `Show the commands in the ${spec.label} group.`;
     if (spec.tip) { folded.dataset.keytip = spec.tip; folded.dataset.keytipRef = `group:${spec.label}`; }
-    folded.setAttribute("aria-label", spec.label);
+    keyedAttribute(folded, "aria-label", groupKey, spec.label);
     folded.setAttribute("aria-haspopup", "true");
     folded.setAttribute("aria-expanded", "false");
-    folded.append(icon(spec.icon || "more_horizontal", 24), h("span", "rb-label", spec.label), caret());
+    const foldedLabel = h("span", "rb-label");
+    keyedText(foldedLabel, groupKey, spec.label);
+    folded.append(icon(spec.icon || "more_horizontal", 24), foldedLabel, caret());
     folded.addEventListener("click", (e) => {
       e.stopPropagation();
       if (openPop?.owner === folded) { closePop(); return; }
@@ -780,7 +866,7 @@ function createShell({ root, host, editor }) {
     // Quick Access Toolbar: Save, Undo, Redo — Excel's default three.
     const qat = h("div", "rb-qat");
     qat.setAttribute("role", "toolbar");
-    qat.setAttribute("aria-label", "Quick Access Toolbar");
+    keyedAttribute(qat, "aria-label", "ribbon.quick-access", "Quick Access Toolbar");
     // Save is Excel's first QAT button, and what it does depends on where the
     // document lives: write the file when there is one, otherwise download it in
     // the format it was opened in, otherwise as .xlsx. Hidden only when the mode
@@ -789,9 +875,13 @@ function createShell({ root, host, editor }) {
     const saveRoute = () => SAVE_ROUTES.find((id) => { const c = command(id); return c && !(c.hidden && c.hidden()); });
     const save = h("button", "rb-btn rb-s");
     save.type = "button";
-    describe(save, "Save (Ctrl+S)", descriptionOf("file.save"));
+    describe(save, commandLabel("file.save", "Save (Ctrl+S)"), tipLabel("file.save", descriptionOf("file.save")));
+    save.dataset.rbI18nTipKey = "command.file.save";
+    save.dataset.rbI18nTipFallback = "Save (Ctrl+S)";
+    save.dataset.rbI18nDescKey = "tip.file.save";
+    save.dataset.rbI18nDescFallback = descriptionOf("file.save");
     save.dataset.keytip = QAT_KEYTIPS[0];
-    save.setAttribute("aria-label", "Save");
+    keyedAttribute(save, "aria-label", "command.file.save", "Save");
     save.dataset.ocProxy = "file.save";
     save.appendChild(icon("save", 16));
     save.addEventListener("click", (e) => { e.stopPropagation(); const id = saveRoute(); if (id) run(id); refocusGrid(); });
@@ -808,8 +898,8 @@ function createShell({ root, host, editor }) {
     const search = h("div", "rb-search");
     const input = h("input", "rb-search-input");
     input.type = "search";
-    input.placeholder = "Search (Alt+Q)";
-    input.setAttribute("aria-label", "Search commands");
+    keyedAttribute(input, "placeholder", "ribbon.search.placeholder", "Search (Alt+Q)");
+    keyedAttribute(input, "aria-label", "ribbon.search.label", "Search commands");
     input.dataset.keytip = TOP_KEYTIPS.search;
     input.dataset.keytipRef = "search";
     search.append(icon("search", 16), input);
@@ -818,13 +908,17 @@ function createShell({ root, host, editor }) {
       if (!f) { closePop(); return; }
       const words = f.split(/\s+/);
       const hits = allCommands()
-        .filter((c) => c.label && words.every((w) => c.label.toLowerCase().includes(w) || c.id.includes(w)))
+        .filter((c) => {
+          const label = commandLabel(c.id, c.label || "").toLowerCase();
+          return label && words.every((word) => label.includes(word) || c.id.includes(word));
+        })
         .slice(0, 8);
       popover(search, (el2) => {
         el2.classList.add("rb-search-results");
-        if (!hits.length) el2.appendChild(h("div", "rb-pop-empty", "No matching commands"));
+        if (!hits.length) el2.appendChild(h("div", "rb-pop-empty", t("ribbon.search.empty", "No matching commands")));
         for (const c of hits) {
-          const b = h("button", "rb-pop-item", c.label);
+          const b = h("button", "rb-pop-item");
+          keyedText(b, `command.${c.id}`, c.label);
           b.type = "button";
           b.setAttribute("role", "menuitem");
           if (c.shortcut) b.appendChild(h("span", "rb-pop-key", c.shortcut));
@@ -863,7 +957,9 @@ function createShell({ root, host, editor }) {
       share.dataset.ocProxy = "file.share";
       share.dataset.keytip = TOP_KEYTIPS.share;
       share.dataset.keytipRef = "share";
-      share.append(icon("share", 16), h("span", null, "Share"));
+      const shareLabel = h("span");
+      keyedText(shareLabel, "command.file.share", "Share");
+      share.append(icon("share", 16), shareLabel);
       share.addEventListener("click", () => run("file.share"));
       right.prepend(share);
       titleBits.push(share);
@@ -906,12 +1002,12 @@ function createShell({ root, host, editor }) {
     const bs = h("div", "rb-backstage");
     bs.hidden = true;
     bs.setAttribute("role", "dialog");
-    bs.setAttribute("aria-label", "File");
+    keyedAttribute(bs, "aria-label", "ribbon.file.label", "File");
     const rail = h("nav", "rb-rail");
     const back = h("button", "rb-back");
     back.type = "button";
-    back.title = "Back (Esc)";
-    back.setAttribute("aria-label", "Back to the workbook");
+    keyedAttribute(back, "title", "ribbon.back", "Back (Esc)");
+    keyedAttribute(back, "aria-label", "ribbon.back-to-workbook", "Back to the workbook");
     back.appendChild(icon("chevron_left", 18));
     back.addEventListener("click", () => closeBackstage());
     rail.appendChild(back);
@@ -930,20 +1026,24 @@ function createShell({ root, host, editor }) {
     for (const entry of FILE_RAIL) {
       const page = h("section", "rb-page");
       page.hidden = true;
-      page.appendChild(h("h1", "rb-page-title", entry.label));
+      const pageTitle = h("h1", "rb-page-title");
+      keyedText(pageTitle, `ribbon.file.${entry.id}`, entry.label);
+      page.appendChild(pageTitle);
       if (entry.id === "new") {
         const tiles = h("div", "rb-tiles");
-        const tile = (ic, label, fn) => {
+        const tile = (ic, key, label, fn) => {
           const t = h("button", "rb-tile");
           t.type = "button";
           const art = h("span", "rb-tile-art");
           art.appendChild(icon(ic, 40));
-          t.append(art, h("span", "rb-tile-label", label));
+          const text = h("span", "rb-tile-label");
+          keyedText(text, key, label);
+          t.append(art, text);
           t.addEventListener("click", () => { closeBackstage(); fn(); });
           tiles.appendChild(t);
         };
-        if (command("file.new")) tile("grid", "Blank workbook", () => run("file.new"));
-        if (command("file.open")) tile("folder_open", "Open a file", () => run("file.open"));
+        if (command("file.new")) tile("grid", "backstage.blank", "Blank workbook", () => run("file.new"));
+        if (command("file.open")) tile("folder_open", "backstage.open", "Open a file", () => run("file.open"));
         page.appendChild(tiles);
       } else if (entry.id === "options") {
         page.appendChild(optionsPage());
@@ -954,14 +1054,22 @@ function createShell({ root, host, editor }) {
           if (!items.length) continue;
           any = true;
           const block = h("div", "rb-section");
-          if (sec.title) block.appendChild(h("h2", "rb-section-title", sec.title));
+          if (sec.title) {
+            const sectionTitle = h("h2", "rb-section-title");
+            keyedText(sectionTitle, `ribbon.section.${slug(sec.title)}`, sec.title);
+            block.appendChild(sectionTitle);
+          }
           const list = h("div", "rb-page-list");
           for (const it of items) {
             const b = h("button", "rb-page-item");
             b.type = "button";
             b.dataset.ocProxy = it.id;
             const text = h("span", "rb-item-text");
-            text.append(h("span", "rb-item-label", it.label), h("span", "rb-item-desc", it.desc));
+            const itemLabel = h("span", "rb-item-label");
+            keyedText(itemLabel, `command.${it.id}`, it.label);
+            const itemDescription = h("span", "rb-item-desc");
+            keyedText(itemDescription, `tip.${it.id}`, it.desc);
+            text.append(itemLabel, itemDescription);
             b.append(icon(it.icon, 20), text);
             b.addEventListener("click", () => { closeBackstage(); run(it.id); });
             list.appendChild(b);
@@ -973,7 +1081,9 @@ function createShell({ root, host, editor }) {
       }
       const item = h("button", "rb-rail-item");
       item.type = "button";
-      item.append(icon(entry.icon, 18), h("span", null, entry.label));
+      const railLabel = h("span");
+      keyedText(railLabel, `ribbon.file.${entry.id}`, entry.label);
+      item.append(icon(entry.icon, 18), railLabel);
       item.addEventListener("click", () => show(entry.id));
       rail.appendChild(item);
       pane.appendChild(page);
@@ -987,14 +1097,16 @@ function createShell({ root, host, editor }) {
   /// A segmented choice — Excel's Options rows are a label and one control.
   function segmented(label, options) {
     const row = h("div", "rb-option");
-    const name = h("span", "rb-option-label", label);
+    const name = h("span", "rb-option-label");
+    keyedText(name, `ribbon.option.${slug(label)}`, label);
     const seg = h("div", "rb-seg");
     seg.setAttribute("role", "radiogroup");
-    seg.setAttribute("aria-label", label);
+    keyedAttribute(seg, "aria-label", `ribbon.option.${slug(label)}`, label);
     const paintAll = () => { for (const [b, isOn] of buttons) b.setAttribute("aria-checked", isOn() ? "true" : "false"); };
     const buttons = [];
     for (const o of options) {
-      const b = h("button", "rb-seg-btn", o.label);
+      const b = h("button", "rb-seg-btn");
+      keyedText(b, `ribbon.option.${slug(o.label)}`, o.label);
       b.type = "button";
       b.setAttribute("role", "radio");
       if (o.proxy) b.dataset.ocProxy = o.proxy;
@@ -1012,7 +1124,9 @@ function createShell({ root, host, editor }) {
   function optionsPage() {
     const wrap = h("div", "rb-options");
     const appearance = h("div", "rb-section");
-    appearance.appendChild(h("h2", "rb-section-title", "Appearance"));
+    const appearanceTitle = h("h2", "rb-section-title");
+    keyedText(appearanceTitle, "ribbon.backstage.appearance", "Appearance");
+    appearance.appendChild(appearanceTitle);
     const theme = [["view.theme.auto", "Automatic"], ["view.theme.light", "Light"], ["view.theme.dark", "Dark"]]
       .filter(([id]) => command(id))
       // The menu draws its checkmarks only when opened, so the current theme is
@@ -1023,7 +1137,9 @@ function createShell({ root, host, editor }) {
     wrap.appendChild(appearance);
 
     const ribbon = h("div", "rb-section");
-    ribbon.appendChild(h("h2", "rb-section-title", "Ribbon"));
+    const ribbonTitle = h("h2", "rb-section-title");
+    keyedText(ribbonTitle, "ribbon.backstage.ribbon", "Ribbon");
+    ribbon.appendChild(ribbonTitle);
     ribbon.appendChild(segmented("Labels", [["none", "Icons only"], ["captions", "Group names"], ["full", "Names and labels"]]
       .map(([v, label]) => ({ label, pick: () => applyLabels(v), on: () => store.get(LABELS_KEY, LABELS_DEFAULT) === v }))));
     wrap.appendChild(ribbon);
@@ -1031,13 +1147,19 @@ function createShell({ root, host, editor }) {
     // Excel: File ▸ Options ▸ Trust Center ▸ Trust Center Settings… (MACRO-13).
     if (command("file.trust-center")) {
       const trust = h("div", "rb-section");
-      trust.appendChild(h("h2", "rb-section-title", "Trust Center"));
+      const trustTitle = h("h2", "rb-section-title");
+      keyedText(trustTitle, "ribbon.backstage.trust-center", "Trust Center");
+      trust.appendChild(trustTitle);
       const list = h("div", "rb-page-list");
       const b = h("button", "rb-page-item");
       b.type = "button";
       b.dataset.ocProxy = "file.trust-center";
       const text = h("span", "rb-item-text");
-      text.append(h("span", "rb-item-label", "Trust Center Settings…"), h("span", "rb-item-desc", "Sites this device lets a workbook's macros and custom functions connect to"));
+      const trustLabel = h("span", "rb-item-label");
+      keyedText(trustLabel, "command.file.trust-center", "Trust Center Settings…");
+      const trustDescription = h("span", "rb-item-desc");
+      keyedText(trustDescription, "tip.file.trust-center", "Sites this device lets a workbook's macros and custom functions connect to");
+      text.append(trustLabel, trustDescription);
       b.append(icon("shield", 20), text);
       b.addEventListener("click", () => { closeBackstage(); run("file.trust-center"); });
       list.appendChild(b);
@@ -1052,7 +1174,11 @@ function createShell({ root, host, editor }) {
       b.type = "button";
       b.dataset.ocProxy = "tools.settings";
       const text = h("span", "rb-item-text");
-      text.append(h("span", "rb-item-label", "More settings"), h("span", "rb-item-desc", "Scroll speed, accent colour and other editor preferences"));
+      const settingsLabel = h("span", "rb-item-label");
+      keyedText(settingsLabel, "command.tools.settings", "More settings");
+      const settingsDescription = h("span", "rb-item-desc");
+      keyedText(settingsDescription, "tip.tools.settings", "Scroll speed, accent colour and other editor preferences");
+      text.append(settingsLabel, settingsDescription);
       b.append(icon("settings", 20), text);
       b.addEventListener("click", () => { closeBackstage(); run("tools.settings"); });
       list.appendChild(b);
@@ -1135,7 +1261,7 @@ function createShell({ root, host, editor }) {
       // Off a phone the bar is not displayed; rebuilding it there is pure cost.
       if (!host.classList.contains("oc-phone")) return;
       const tab = TABS.find((t) => t.id === current()) || TABS[0];
-      pickLabel.textContent = tab.label;
+      pickLabel.textContent = ribbonLabel("tab", tab.id, tab.label);
       icons.textContent = "";
       list.textContent = "";
       for (const it of flatten(tab)) {
@@ -1144,8 +1270,8 @@ function createShell({ root, host, editor }) {
         if (!live) continue;
         const b = h("button", "rb-mbtn");
         b.type = "button";
-        b.title = it.label;
-        b.setAttribute("aria-label", shortLabel(it.label));
+        keyedAttribute(b, "title", `command.${it.id}`, it.label);
+        keyedAttribute(b, "aria-label", `command.${it.id}`, shortLabel(it.label));
         b.dataset.ocProxy = it.id;
         b.appendChild(icon(it.icon, 22));
         if (c?.checked) b.setAttribute("aria-pressed", c.checked() ? "true" : "false");
@@ -1154,7 +1280,9 @@ function createShell({ root, host, editor }) {
         const li = h("button", "rb-mitem");
         li.type = "button";
         li.dataset.cmd = it.id;
-        li.append(icon(it.icon, 20), h("span", null, shortLabel(it.label)));
+        const itemLabel = h("span");
+        keyedText(itemLabel, `command.${it.id}`, shortLabel(it.label));
+        li.append(icon(it.icon, 20), itemLabel);
         if (it.menu || it.popup) { li.setAttribute("aria-haspopup", "true"); li.appendChild(icon("chevron_right", 16)); }
         li.addEventListener("click", (e) => { e.stopPropagation(); runItem(it, li); });
         list.appendChild(li);
@@ -1162,12 +1290,14 @@ function createShell({ root, host, editor }) {
       // Built once: every sync repaints, and rebuilding the chips each time took
       // keyboard focus out of an open sheet and detached the chip under a finger.
       if (!chips.firstChild) {
-        const file = h("button", "rb-mchip", "File");
+        const file = h("button", "rb-mchip");
+        keyedText(file, "ribbon.file.label", "File");
         file.type = "button";
         file.addEventListener("click", () => { toggle(false); openBackstage(); });
         chips.appendChild(file);
         for (const t of TABS) {
-          const chip = h("button", "rb-mchip", t.label);
+          const chip = h("button", "rb-mchip");
+          keyedText(chip, `ribbon.tab.${t.id}`, t.label);
           chip.type = "button";
           chip.dataset.tab = t.id;
           chip.addEventListener("click", (e) => { e.stopPropagation(); select(t.id); paint(); });
@@ -1200,7 +1330,8 @@ function createShell({ root, host, editor }) {
     el = h("div", "oc-ribbon");
     screenTipZone(el);
     const strip = h("div", "rb-tabs");
-    const file = h("button", "rb-file", "File");
+    const file = h("button", "rb-file");
+    keyedText(file, "ribbon.file.label", "File");
     file.type = "button";
     file.setAttribute("aria-haspopup", "dialog");
     file.addEventListener("click", () => openBackstage());
@@ -1208,13 +1339,14 @@ function createShell({ root, host, editor }) {
     file.dataset.keytipRef = "file";
     const tablist = h("div", "rb-tablist");
     tablist.setAttribute("role", "tablist");
-    tablist.setAttribute("aria-label", "Ribbon");
+    keyedAttribute(tablist, "aria-label", "ribbon.label", "Ribbon");
     strip.append(file, tablist);
 
     const band = h("div", "rb-band");
     const panels = new Map();
     for (const tab of TABS) {
-      const t = h("button", "rb-tab", tab.label);
+      const t = h("button", "rb-tab");
+      keyedText(t, `ribbon.tab.${tab.id}`, tab.label);
       t.type = "button";
       t.id = `rb-tab-${tab.id}`;
       t.setAttribute("role", "tab");
@@ -1229,7 +1361,7 @@ function createShell({ root, host, editor }) {
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-labelledby", t.id);
       panel.hidden = true;
-      for (const g of tab.groups) panel.appendChild(group(g));
+      for (const g of tab.groups) panel.appendChild(group(g, tab.id));
       band.appendChild(panel);
       panels.set(tab.id, panel);
     }

@@ -11,22 +11,32 @@
   h1 { font-size: 1.35rem; margin: 0 0 .35rem; }
   p.lede { opacity: .7; margin: 0 0 1.25rem; }
   label { display: block; font-size: .88rem; opacity: .8; margin-bottom: .3rem; }
-  input { width: 100%; box-sizing: border-box; font: inherit; padding: .55rem .7rem;
+  input { width: 100%; box-sizing: border-box; min-height: 44px; font: inherit; padding: .55rem .7rem;
           border: 1px solid #8886; border-radius: .45rem; background: transparent; color: inherit; }
-  button { font: inherit; margin-top: .8rem; padding: .55rem 1.1rem; border-radius: .45rem;
+  button { font: inherit; min-height: 44px; margin-top: .8rem; padding: .55rem 1.1rem; border-radius: .45rem;
            border: 1px solid transparent; background: #1a1a1a; color: #fff; cursor: pointer; }
   @media (prefers-color-scheme: dark) { button { background: #eee; color: #111; } }
   #err { color: #b3261e; min-height: 1.3em; font-size: .9rem; margin-top: .6rem; }
 </style>
-<h1>Sheet</h1>
-<p class="lede">Không gian làm việc riêng. Nhập mã truy cập để tiếp tục.</p>
+<header style="display:flex;align-items:center;justify-content:space-between">
+  <h1 data-i18n="brand.name">Sheet</h1>
+  <button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">English</button>
+</header>
+<p class="lede" data-i18n="login.description">Không gian làm việc riêng. Nhập mã truy cập để tiếp tục.</p>
 <form id="owner-login">
-  <label for="secret">Mã truy cập</label>
+  <label for="secret" data-i18n="login.secret">Mã truy cập</label>
   <input id="secret" name="secret" type="password" autocomplete="current-password" required>
-  <button type="submit">Mở workspace</button>
+  <button type="submit" data-i18n="login.submit">Mở workspace</button>
   <p id="err" role="alert" aria-live="polite"></p>
 </form>
 <script type="module">
+  import { applySheetLocale, currentSheetLocale, sheetMessage } from "/editor/sheet.i18n.js";
+
+  let locale = currentSheetLocale();
+  applySheetLocale(locale);
+  document.getElementById("locale").addEventListener("click", () => {
+    locale = applySheetLocale(locale === "vi" ? "en-US" : "vi");
+  });
   const form = document.getElementById("owner-login");
   const err = document.getElementById("err");
   form.addEventListener("submit", async (event) => {
@@ -41,7 +51,7 @@
         body: JSON.stringify({ secret }),
       });
     } catch {
-      err.textContent = "Không kết nối được máy chủ. Thử lại.";
+      err.textContent = sheetMessage("login.networkError", locale);
       return;
     }
     if (response.ok) {
@@ -49,9 +59,9 @@
       return;
     }
     if (response.status === 429) {
-      err.textContent = "Đã thử quá nhiều lần. Chờ ít phút rồi thử lại.";
+      err.textContent = sheetMessage("login.wait", locale);
       return;
     }
-    err.textContent = "Mã truy cập không đúng.";
+    err.textContent = sheetMessage("login.invalid", locale);
   });
 </script>

@@ -262,34 +262,10 @@ pub async fn exchange(
 
 /// The page a share link opens: `/share#t=...`.
 ///
-/// The fragment never reaches the server, so this HTML is static and
-/// metadata-free — it exists to read the fragment, exchange the token, clean
-/// the address bar, and hand the browser to the document. Anything wrong
-/// lands on the same calm line; the page never learns whether a document
-/// exists.
-pub const SHARE_PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>Sheet</title>\
-<style>body{font:15px/1.55 system-ui,sans-serif;max-width:24rem;margin:20vh auto;padding:0 1.25rem}\
-h1{font-size:1.35rem;margin:0 0 .35rem}p{opacity:.75}\
-</style>\
-<h1>Sheet</h1><p id=\"note\">Đang mở liên kết…</p>\
-<script type=\"module\">\
-const note = document.getElementById(\"note\");\
-const m = location.hash.match(/t=([A-Za-z0-9]+)/);\
-if (!m) { note.textContent = \"Liên kết không hợp lệ hoặc đã bị thu hồi. Hãy xin lại liên kết từ chủ sở hữu.\"; }\
-else {\
-  history.replaceState(null, \"\", location.pathname);\
-  try {\
-    const r = await fetch(\"/share/exchange\", {\
-      method: \"POST\", headers: {\"content-type\": \"application/json\"},\
-      body: JSON.stringify({ token: m[1] }),\
-    });\
-    if (r.ok) { const j = await r.json(); location.replace(\"/d/\" + j.document); }\
-    else { note.textContent = \"Liên kết không hợp lệ hoặc đã bị thu hồi. Hãy xin lại liên kết từ chủ sở hữu.\"; }\
-  } catch { note.textContent = \"Không kết nối được máy chủ. Thử tải lại trang.\"; }\
-}\
-</script>";
+/// The fragment never reaches the server; the localized static bootstrap
+/// exchanges it by POST, erases it from the address bar, and reveals no
+/// document metadata until the grant succeeds.
+pub const SHARE_PAGE: &str = include_str!("share_page.html");
 
 #[cfg(test)]
 pub(crate) mod share_grant_tests;

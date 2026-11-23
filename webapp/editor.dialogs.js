@@ -6,7 +6,9 @@
 // without touching a single body.
 
 import { run as runRegistered } from "./commands.js";
-import { setStatusAlert } from "./editor.i18n.js";
+import { setStatusAlert, t } from "./editor.i18n.js";
+
+const formatText = (source) => t(`dialog.format.${source.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`, source);
 import {
   A1,
   A1range,
@@ -81,7 +83,6 @@ import {
   status,
   statusError,
   switchSheet,
-  t,
   tabsEl,
   tintColor,
   toggleFilter,
@@ -149,7 +150,7 @@ export function manageCfRules() {
 export function formatCellsDialog() {
   const modal = byId("oc-modal");
   const body = byId("oc-modal-body");
-  byId("oc-modal-title").textContent = "Format Cells";
+  byId("oc-modal-title").textContent = t("dialog.format-cells", "Format Cells");
   body.textContent = "";
 
   let cur = {};
@@ -160,7 +161,7 @@ export function formatCellsDialog() {
   const pages = el("div", "fc-pages");
   const made = [];
   const addTab = (name, build) => {
-    const b = el("button", "fc-tab", name);
+    const b = el("button", "fc-tab", t(`dialog.format.tab.${name.toLowerCase()}`, name));
     const page = el("div", "fc-page");
     page.hidden = made.length > 0;
     if (!made.length) b.classList.add("on");
@@ -256,15 +257,15 @@ export function formatCellsDialog() {
     const wrap = el("div", "fc-num");
     const list = el("div", "fc-cats");
     list.setAttribute("role", "listbox");
-    list.setAttribute("aria-label", "Category");
+    list.setAttribute("aria-label", t("dialog.format.category", "Category"));
     const right = el("div", "fc-num-right");
     const sample = el("div", "fc-sample");
     const opts = el("div", "fc-num-opts");
     const custom = el("input", "cf-code");
     custom.value = nf;
     custom.spellcheck = false;
-    custom.setAttribute("aria-label", "Type");
-    right.append(el("div", "fc-label", "Sample"), sample, opts);
+    custom.setAttribute("aria-label", t("dialog.format.type", "Type"));
+    right.append(el("div", "fc-label", t("dialog.format.sample", "Sample")), sample, opts);
     wrap.append(list, right);
     page.appendChild(wrap);
 
@@ -279,7 +280,7 @@ export function formatCellsDialog() {
     };
     const field = (label, control) => {
       const row = el("label", "fc-row");
-      row.append(el("span", "fc-label", label), control);
+      row.append(el("span", "fc-label", formatText(label)), control);
       opts.appendChild(row);
       return control;
     };
@@ -287,7 +288,7 @@ export function formatCellsDialog() {
       const sel = document.createElement("select");
       for (const [label, v] of items) {
         const o = document.createElement("option");
-        o.textContent = label; o.value = v;
+        o.textContent = formatText(label); o.value = v;
         if (v === value) o.selected = true;
         sel.appendChild(o);
       }
@@ -304,8 +305,8 @@ export function formatCellsDialog() {
       [["-1,234.10", "minus"], ["(1,234.10)", "paren"], ["-1,234.10 in red", "red"]], opt.neg, (v) => { opt.neg = v; }));
     const symbol = () => field("Symbol", select(SYMBOLS.map(([l, v]) => [l, v]), opt.sym, (v) => { opt.sym = v; }));
     const NOTES = {
-      General: "General format cells have no specific number format.",
-      Text: "Text format cells are treated as text even when a number is in the cell.",
+      General: formatText("General format cells have no specific number format."),
+      Text: formatText("Text format cells are treated as text even when a number is in the cell."),
     };
     const showOpts = () => {
       opts.textContent = "";
@@ -314,7 +315,7 @@ export function formatCellsDialog() {
         const box = document.createElement("input");
         box.type = "checkbox"; box.checked = opt.sep;
         box.addEventListener("change", () => { opt.sep = box.checked; render(); });
-        const r = el("label", "fc-check"); r.append(box, el("span", null, "Use 1000 Separator (,)"));
+        const r = el("label", "fc-check"); r.append(box, el("span", null, formatText("Use 1000 Separator (,)")));
         opts.appendChild(r);
         negatives();
       } else if (cat === "Currency") { decimals(); symbol(); negatives(); }
@@ -330,7 +331,7 @@ export function formatCellsDialog() {
       if (NOTES[cat]) opts.appendChild(el("p", "fc-note", NOTES[cat]));
     };
     for (const name of ["General", "Number", "Currency", "Accounting", "Date", "Time", "Percentage", "Fraction", "Scientific", "Text", "Custom"]) {
-      const b = el("button", "fc-cat", name);
+      const b = el("button", "fc-cat", formatText(name));
       b.type = "button";
       b.setAttribute("role", "option");
       b.dataset.cat = name;
@@ -350,26 +351,26 @@ export function formatCellsDialog() {
   // Excel's six tabs, in Excel's order: Number, Alignment, Font, Border,
   // Fill, Protection (XL-UX-044).
   addTab("Alignment", (page) => {
-    page.append(el("p", "oc-confirm-text", "Horizontal"));
+    page.append(el("p", "oc-confirm-text", formatText("Horizontal")));
     const h = el("select", "panel-select");
     for (const [v, t] of [["", "General"], ["left", "Left"], ["center", "Center"], ["right", "Right"],
                           ["fill", "Fill"], ["justify", "Justify"],
                           ["centerContinuous", "Center across selection"], ["distributed", "Distributed"]]) {
-      const o = el("option", null, t); o.value = v; h.appendChild(o);
+      const o = el("option", null, formatText(t)); o.value = v; h.appendChild(o);
     }
     h.value = cur.al || "";
     const v = el("select", "panel-select");
     for (const [val, t] of [["", "Default"], ["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"],
                             ["justify", "Justify"], ["distributed", "Distributed"]]) {
-      const o = el("option", null, t); o.value = val; v.appendChild(o);
+      const o = el("option", null, formatText(t)); o.value = val; v.appendChild(o);
     }
     v.value = { t: "top", m: "middle", b: "bottom", vj: "justify", vd: "distributed" }[cur.va] || "";
     const wrapL = el("label", "fc-check");
     const wrapC = document.createElement("input");
     wrapC.type = "checkbox"; wrapC.checked = !!cur.w;
-    wrapL.append(wrapC, document.createTextNode(" Wrap text"));
-    page.append(el("p", "oc-confirm-text", "Horizontal"), h,
-                el("p", "oc-confirm-text", "Vertical"), v, wrapL);
+    wrapL.append(wrapC, document.createTextNode(` ${formatText("Wrap text")}`));
+    page.append(el("p", "oc-confirm-text", formatText("Horizontal")), h,
+                el("p", "oc-confirm-text", formatText("Vertical")), v, wrapL);
     pending.push((s) => {
       wasm.session_set_align(state.sheet, s.r0, s.c0, s.r1, s.c1, h.value);
       wasm.session_set_valign(state.sheet, s.r0, s.c0, s.r1, s.c1, v.value);
@@ -384,20 +385,20 @@ export function formatCellsDialog() {
       const c = document.createElement("input");
       c.type = "checkbox";
       c.checked = !!on;
-      l.append(c, document.createTextNode(" " + label));
+      l.append(c, document.createTextNode(" " + formatText(label)));
       row.appendChild(l);
       return c;
     };
     const b = mk("Bold", cur.b), i = mk("Italic", cur.i);
     const u = mk("Underline", cur.u), st = mk("Strikethrough", cur.st);
     page.append(row);
-    page.append(el("p", "oc-confirm-text", "Size (pt)"));
+    page.append(el("p", "oc-confirm-text", formatText("Size (pt)")));
     const size = el("input", "panel-field");
     size.type = "number"; size.min = "1"; size.max = "409";
     size.value = cur.fs || "";
-    size.placeholder = "default";
+    size.placeholder = formatText("Default");
     page.append(size);
-    page.append(el("p", "oc-confirm-text", "Text colour"));
+    page.append(el("p", "oc-confirm-text", formatText("Text colour")));
     const col = document.createElement("input");
     col.type = "color";
     col.value = cur.fc ? "#" + cur.fc : "#000000";
@@ -412,7 +413,7 @@ export function formatCellsDialog() {
   });
 
   addTab("Border", (page) => {
-    page.append(el("p", "oc-confirm-text", "Placement"));
+    page.append(el("p", "oc-confirm-text", formatText("Placement")));
     const grid = el("div", "fc-borders");
     let chosen = null;
     for (const kind of ["all", "outer", "inner", "top", "bottom", "left", "right",
@@ -437,7 +438,7 @@ export function formatCellsDialog() {
     const col = document.createElement("input");
     col.type = "color";
     col.value = cur.bg ? "#" + cur.bg : "#ffffff";
-    const none = el("button", "cf-preset", "No fill");
+    const none = el("button", "cf-preset", formatText("No fill"));
     let cleared = false;
     none.addEventListener("click", () => { cleared = true; none.classList.add("on"); });
     col.addEventListener("input", () => { cleared = false; none.classList.remove("on"); });
@@ -462,15 +463,15 @@ export function formatCellsDialog() {
       c.type = "checkbox";
       c.checked = value === true;
       c.indeterminate = value === null;
-      l.append(c, el("span", null, label));
+      l.append(c, el("span", null, formatText(label)));
       page.appendChild(l);
       return c;
     };
     const locked = box("Locked", now.locked);
     const hidden = box("Hidden", now.hidden);
     page.appendChild(el("p", "fc-note",
-      "Locking cells or hiding formulas has no effect until you protect the worksheet "
-        + "(Review tab, Protect group, Protect Sheet button)."));
+      t("dialog.format.locking-cells-or-hiding-formulas-has-no-effect-until-you-protect-the-worksheet-review-tab-protect-group-protect-sheet-button", "Locking cells or hiding formulas has no effect until you protect the worksheet "
+        + "(Review tab, Protect group, Protect Sheet button).")));
     pending.push((s) => {
       for (const [which, c, was] of [["locked", locked, now.locked], ["hidden", hidden, now.hidden]]) {
         if (c.indeterminate || c.checked === was) continue;
@@ -480,8 +481,8 @@ export function formatCellsDialog() {
   });
 
   const actions = el("div", "oc-confirm-actions");
-  const cancel = el("button", "oc-btn", "Cancel");
-  const ok = el("button", "oc-btn primary", "Apply");
+  const cancel = el("button", "oc-btn", t("dialog.cancel", "Cancel"));
+  const ok = el("button", "oc-btn primary", t("dialog.apply", "Apply"));
   actions.append(ok, cancel);
   body.append(tabs, pages, actions);
   modal.hidden = false;

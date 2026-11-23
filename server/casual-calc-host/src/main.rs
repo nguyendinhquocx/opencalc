@@ -1238,16 +1238,9 @@ async fn index(State(config): State<Arc<Config>>, headers: axum::http::HeaderMap
     }
 }
 
-/// What `/d/{id}` says to somebody with no owner session and no grant.
-///
-/// Generic on purpose — the same words whether the id is live, stale or never
-/// existed, because the difference is a directory listing read one response
-/// at a time. Task 3 adds the guest grant to the evidence this checks; the
-/// refusal text stays.
-const DENIED_HTML: &str = "<!doctype html><meta charset=\"utf-8\"><title>Sheet</title>\
-<style>body{font:15px/1.55 system-ui,sans-serif;max-width:26rem;margin:20vh auto;padding:0 1.25rem}\
-p{opacity:.75}</style>\
-<h1>Sheet</h1><p>Liên kết không hợp lệ hoặc đã bị thu hồi. Hãy xin lại liên kết từ chủ sở hữu.</p>";
+/// Generic access-denied page. Same text for live, stale or missing ids, so
+/// the response itself cannot be used as a document-existence probe.
+const DENIED_HTML: &str = include_str!("denied.html");
 
 async fn open_doc(
     State(config): State<Arc<Config>>,

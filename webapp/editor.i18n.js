@@ -5,6 +5,10 @@
 // function below only *reads* it, which is what made the move safe to do
 // without touching a single body.
 
+import { COMMAND_ID_VI, COMMAND_LABEL_VI, EDITOR_MESSAGES } from "./editor.i18n.catalogs.js";
+import { TIP_VI } from "./editor.i18n.tips.vi.js";
+import { all as commandList, command as commandDescriptor } from "./commands.js";
+import { DESCRIPTIONS, FILE_RAIL, TABS, modelCommandIds } from "./ribbon.model.js";
 import {
   byId,
   locale,
@@ -29,22 +33,148 @@ export function fmtNum(n) {
 
 export function friendlyFormulaError(err) {
   const m = err.replace(/^\[OC-[A-Z0-9-]+\]\s*/, ""); // drop the internal code
-  if (/end of input/i.test(m)) return "the formula looks incomplete — check for a missing value or a closing ‘)’.";
-  const t = m.match(/unexpected token:\s*(.+)$/i);
-  if (t) {
-    const sym = { Star: "*", Plus: "+", Minus: "-", Slash: "/", Caret: "^", RParen: "‘)’", LParen: "‘(’", Comma: "‘,’", Percent: "‘%’" }[t[1].trim()] || t[1].trim();
-    return `unexpected ${sym} — check the formula syntax.`;
+  if (/end of input/i.test(m)) return t("error.formula.incomplete", "the formula looks incomplete — check for a missing value or a closing ‘)’.");
+  const token = m.match(/unexpected token:\s*(.+)$/i);
+  if (token) {
+    const sym = { Star: "*", Plus: "+", Minus: "-", Slash: "/", Caret: "^", RParen: "‘)’", LParen: "‘(’", Comma: "‘,’", Percent: "‘%’" }[token[1].trim()] || token[1].trim();
+    return t("error.formula.unexpected", `unexpected %{token} — check the formula syntax.`).replace("%{token}", sym);
   }
   return m;
 }
 
-export function t(key, fallback) {
-  return messages.get(locale)?.[key] ?? fallback;
+export function t(key, fallback, values = {}) {
+  let value = messages.get(locale)?.[key] ?? fallback;
+  if (typeof value !== "string") return value;
+  for (const [name, replacement] of Object.entries(values)) {
+    value = value.replaceAll(`%{${name}}`, String(replacement));
+  }
+  return value;
+}
+
+function registerTipMessages() {
+  const english = messages.get("en-US") ?? {};
+  const vietnamese = messages.get("vi") ?? {};
+  for (const [id, description] of Object.entries(DESCRIPTIONS)) {
+    english[`tip.${id}`] ??= description;
+    vietnamese[`tip.${id}`] ??= TIP_VI[`tip.${id}`] ?? description;
+  }
+  for (const rail of FILE_RAIL) {
+    for (const section of rail.sections || []) {
+      for (const item of section.items) {
+        const key = item.id === "file.save" ? "tip.file.save.rail" : `tip.${item.id}`;
+        english[key] ??= item.desc;
+        vietnamese[key] ??= TIP_VI[key] ?? TIP_VI[`tip.${item.id}`] ?? item.desc;
+      }
+    }
+  }
+  messages.set("en-US", english);
+  messages.set("vi", vietnamese);
+}
+
+function registerUiCopyMessages() {
+  const english = messages.get("en-US") ?? {};
+  const vietnamese = messages.get("vi") ?? {};
+  const slug = (source) => source.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  for (const [source, translated] of Object.entries(COMMAND_LABEL_VI)) {
+    const key = `ui.copy.${slug(source)}`;
+    english[key] ??= source;
+    vietnamese[key] ??= translated;
+  }
+  for (const [key, source] of Object.entries(EDITOR_MESSAGES["en-US"])) {
+    if (!key.startsWith("dialog.") || typeof source !== "string" || source.includes("%{")) continue;
+    const translated = EDITOR_MESSAGES.vi[key];
+    if (translated === undefined) continue;
+    const copyKey = `ui.copy.${slug(source)}`;
+    english[copyKey] ??= source;
+    vietnamese[copyKey] ??= translated;
+  }
+  messages.set("en-US", english);
+  messages.set("vi", vietnamese);
+}
+
+export function initializeI18n() {
+  for (const [code, catalog] of Object.entries(EDITOR_MESSAGES)) {
+    messages.set(code, { ...catalog });
+  }
+  registerTipMessages();
+  registerUiCopyMessages();
 }
 
 export function setMessages(forLocale, map) {
   messages.set(forLocale, { ...(messages.get(forLocale) ?? {}), ...map });
   relabel();
+}
+
+/// Ensure every command's localization key is stable and present in both
+/// catalogs. English labels come from the live registry; the command id is
+/// never translated, slugified again, or sent to dispatch in localized form.
+function modelLabels() {
+  const labels = new Map();
+  const walk = (item) => {
+    if (item.kind === "rows") { for (const row of item.rows) row.forEach(walk); return; }
+    if (item.kind === "heading") return;
+    labels.set(item.id, item.label);
+    for (const id of item.menu || []) {
+      if (typeof id !== "string") continue;
+      const command = commandDescriptor(id);
+      if (command?.label) labels.set(id, command.label);
+    }
+  };
+  for (const tab of TABS) for (const group of tab.groups) group.items.forEach(walk);
+  for (const rail of FILE_RAIL) for (const section of rail.sections || []) {
+    for (const item of section.items) labels.set(item.id, item.label);
+  }
+  for (const id of modelCommandIds()) {
+    if (!labels.has(id)) {
+      const command = commandDescriptor(id);
+      if (command?.label) labels.set(id, command.label);
+    }
+  }
+  return labels;
+}
+
+export function registerCommandMessages(commands = commandList()) {
+  const english = messages.get("en-US") ?? {};
+  const vietnamese = messages.get("vi") ?? {};
+  const labels = modelLabels();
+  for (const id of modelCommandIds()) {
+    const key = `command.${id}`;
+    const label = labels.get(id) || id;
+    english[key] ??= label;
+    vietnamese[key] ??= COMMAND_ID_VI[id] ?? COMMAND_LABEL_VI[label] ?? label;
+  }
+  for (const command of commands) {
+    if (!command?.id || !command?.label) continue;
+    const key = `command.${command.id}`;
+    english[key] ??= command.label;
+    vietnamese[key] ??= COMMAND_ID_VI[command.id] ?? COMMAND_LABEL_VI[command.label] ?? command.label;
+  }
+  messages.set("en-US", english);
+  messages.set("vi", vietnamese);
+  return { english, vietnamese };
+}
+
+export function catalogCoverage() {
+  registerCommandMessages();
+  registerTipMessages();
+  registerUiCopyMessages();
+  const vi = messages.get("vi") ?? {};
+  const missingCommands = modelCommandIds().filter((id) => !vi[`command.${id}`]);
+  const missingTabs = TABS.filter((tab) => !vi[`ribbon.tab.${tab.id}`]).map((tab) => tab.id);
+  const slug = (source) => source.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const missingGroups = TABS.flatMap((tab) => tab.groups
+    .map((group) => `ribbon.group.${tab.id}.${slug(group.label)}`)
+    .filter((key) => !vi[key]));
+  const missingFiles = FILE_RAIL.filter((entry) => !vi[`ribbon.file.${entry.id}`]).map((entry) => entry.id);
+  const missingTips = [...Object.keys(DESCRIPTIONS), ...FILE_RAIL.flatMap((rail) =>
+    (rail.sections || []).flatMap((section) => section.items.map((item) => item.id))),
+  ]
+    .map((id) => id === "file.save" ? "tip.file.save.rail" : `tip.${id}`)
+    .filter((key) => !vi[key]);
+  const missingMessages = Object.keys(EDITOR_MESSAGES["en-US"]).filter((key) => !(key in vi));
+  const english = messages.get("en-US") ?? {};
+  const missingUiCopy = Object.keys(english).filter((key) => key.startsWith("ui.copy.") && !(key in vi));
+  return { commands: modelCommandIds().length, tips: Object.keys(DESCRIPTIONS).length, missingCommands, missingTabs, missingGroups, missingFiles, missingTips, missingMessages, missingUiCopy };
 }
 
 export function setLocalePicker(on) {
@@ -107,8 +237,34 @@ export function relabelMenubar() {
   }
 }
 
+function setTranslatedText(node, value) {
+  const text = [...node.childNodes].find((child) => child.nodeType === Node.TEXT_NODE);
+  if (text) text.nodeValue = value;
+  else if (!node.firstChild) node.textContent = value;
+  else node.insertBefore(document.createTextNode(value), node.firstChild);
+}
+
 export function relabel() {
+  registerCommandMessages();
   relabelMenubar();
+  for (const node of qsa("[data-rb-i18n-key]")) {
+    setTranslatedText(node, t(node.dataset.rbI18nKey, node.dataset.rbI18nFallback));
+  }
+  for (const node of qsa("[data-rb-i18n-attr-key]")) {
+    node.setAttribute(
+      node.dataset.rbI18nAttr,
+      t(node.dataset.rbI18nAttrKey, node.dataset.rbI18nAttrFallback),
+    );
+  }
+  for (const node of qsa("[data-rb-i18n-tip-key]")) {
+    node.dataset.tipTitle = t(node.dataset.rbI18nTipKey, node.dataset.rbI18nTipFallback);
+    if (node.dataset.rbI18nDescKey) {
+      node.dataset.tipDesc = t(node.dataset.rbI18nDescKey, node.dataset.rbI18nDescFallback);
+    }
+  }
+  for (const node of qsa("[data-i18n-key]")) {
+    setTranslatedText(node, t(node.dataset.i18nKey, node.dataset.i18nFallback));
+  }
   // The roster's own strings come from the catalogue too, and it is built in
   // JS rather than carried in the markup, so a language change has to rebuild
   // it. A no-op outside a session.
@@ -178,19 +334,19 @@ export function friendlyOpenError(err, name, isText) {
   // file, and telling someone their perfectly good workbook is unreadable
   // because it was large is worse than saying nothing.
   if (wasStopped(err)) {
-    return `${name} was taking too long, so it was stopped — nothing was loaded`;
+    return t("error.open.timeout", `${name} was taking too long, so it was stopped — nothing was loaded`, { name });
   }
   if (/is not a format this build can open/.test(text)) return text;
   if (/zip|central directory|not a valid/i.test(text)) {
-    return `${name} is not a readable .xlsx — if it is an older .xls, re-save it as .xlsx first`;
+    return t("error.open.xlsx", `${name} is not a readable .xlsx — if it is an older .xls, re-save it as .xlsx first`, { name });
   }
   if (/limit|too (large|many)|bound/i.test(text)) {
-    return `${name} exceeds this build's size limits and was not opened`;
+    return t("error.open.limit", `${name} exceeds this build's size limits and was not opened`, { name });
   }
   if (/utf-?8|invalid|encoding/i.test(text) && isText) {
-    return `${name} is not text this build can decode — try saving it as UTF-8 CSV`;
+    return t("error.open.utf8", `${name} is not text this build can decode — try saving it as UTF-8 CSV`, { name });
   }
-  return `could not open ${name}: ${text}`;
+  return t("error.open.generic", `could not open ${name}: ${text}`, { name, error: text });
 }
 
 export function hideSignatureTip() { if (sigEl) sigEl.hidden = true; }
@@ -210,6 +366,8 @@ var statusAlert; // eslint-disable-line no-var
 export function setStatusAlert(fn) { statusAlert = fn; }
 
 export function statusError(text) {
+  const key = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  text = t(`status.${text}`, t(`ui.copy.${key}`, text));
   if (statusAlert && statusAlert(text)) return;
   status.textContent = "";
   const span = document.createElement("span");

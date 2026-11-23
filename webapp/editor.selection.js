@@ -1300,7 +1300,22 @@ export function afterFilterChange() {
 export function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
+  if (text != null) {
+    const source = String(text);
+    const key = `ui.copy.${source.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+    // `el()` is also used for workbook-owned text (notes, filenames and cell
+    // labels). Only mark actual controls/panels as catalog copy; a user value
+    // that happens to equal "Save" or "Text" must never change language.
+    const uiClass = /^(oc-|fc-|rb-|cm-|panel-|menu-|context-)/.test(String(cls || ""));
+    const uiControl = ["button", "label", "option"].includes(tag);
+    if (uiClass || uiControl) {
+      e.dataset.i18nKey = key;
+      e.dataset.i18nFallback = source;
+      e.textContent = t(key, source);
+    } else {
+      e.textContent = source;
+    }
+  }
   return e;
 }
 
@@ -1991,7 +2006,8 @@ export function updateCellMode() {
   // stopped working.
   else if (readOnly()) mode = "Read-only";
   else if (needsRecalc()) mode = "Calculate";
-  if (modeEl.textContent !== mode) modeEl.textContent = mode;
+  const localized = t(`status.mode.${mode.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, mode);
+  if (modeEl.textContent !== localized) modeEl.textContent = localized;
 }
 
 export function updateNameBox() {

@@ -39,7 +39,7 @@ async function openDocument(page, path) {
     return typeof frame?.contentWindow?.opencalcEditor?.wasmApi === "function";
   });
   await expect(page.frameLocator("#frame").locator("#grid")).toBeVisible();
-  await expect.poll(() => page.locator("#status").textContent()).toMatch(/connected|live/i);
+  await expect.poll(() => page.locator("#status").textContent()).toMatch(/connected|live|Đã kết nối/i);
 }
 
 async function readCell(page, row = 0, column = 0) {
@@ -70,13 +70,19 @@ async function createShare(page, id, role = "edit") {
 
 test("owner login opens a private home and recent search stays inside the viewport", async ({ page }, testInfo) => {
   await loginOwner(page);
-  await expect(page.getByText("Chưa có bảng tính nào.")).toBeVisible();
+  const existing = await page.evaluate(async () => (await (await fetch("/api/documents?limit=10")).json()));
+  if (existing.total === 0) {
+    await expect(page.getByText("Chưa có bảng tính nào.")).toBeVisible();
+    await expect(page.locator("#more")).toBeHidden();
+  } else await expect(page.locator("#recent a").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Bảng tính mới" })).toBeVisible();
   await expect(page.getByText("Reading this to decide whether to integrate?"))
     .toHaveCount(0);
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.screenshot({ path: testInfo.outputPath("sheet-home-owner-desktop.png") });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.screenshot({ path: testInfo.outputPath("sheet-home-owner-mobile.png") });
   for (const width of [320, 375, 768, 1440]) {
     await page.setViewportSize({ width, height: 812 });
     const dimensions = await page.evaluate(() => ({
@@ -107,10 +113,38 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
   const first = await createDocument(page, "Shared.xlsx");
   const other = await createDocument(page, "Private.xlsx");
   await openDocument(page, first.open);
+  await expect(page.locator("#save-state")).toContainText("Tự động lưu");
+  await page.screenshot({ path: testInfo.outputPath("sheet-owner-document-desktop.png") });
+  for (const width of [320, 375, 768, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 812 });
+    const dimensions = await page.evaluate(() => ({
+      body: document.body.scrollWidth,
+      root: document.documentElement.scrollWidth,
+      client: document.documentElement.clientWidth,
+    }));
+    expect(dimensions.body, `owner document overflow at ${width}px`).toBeLessThanOrEqual(width);
+    expect(dimensions.root, `owner document overflow at ${width}px`).toBeLessThanOrEqual(width);
+    expect(dimensions.client).toBe(width);
+    if (width === 375) await page.screenshot({ path: testInfo.outputPath("sheet-owner-document-mobile.png") });
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  for (const selector of ["#profile", "#locale", "#share", "#more"]) {
+    const box = await page.locator(selector).boundingBox();
+    expect(box?.height, `${selector} is below the touch target`).toBeGreaterThanOrEqual(44);
+  }
+  await expect(page.locator("#status")).toBeEmpty({ timeout: 4_000 });
+  await expect(page.locator("#download")).toHaveCount(0); // owner download lives under More
+  await page.locator("#more").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#morebox")).toBeVisible();
+  await expect(page.locator("#owner-download")).toBeVisible();
+  await expect(page.locator("#history")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#more")).toBeFocused();
 
   await page.locator("#share").click();
   await expect(page.locator("#sharebox")).toBeVisible();
-  const link = await page.locator("#link").inputValue();
+  const link = (await page.locator("#link").textContent()).trim();
   expect(new URL(link).search).toBe("");
   expect(new URL(link).hash).toMatch(/^#t=[a-f0-9]{32,}$/);
 
@@ -121,6 +155,19 @@ test("an edit share link opens only its document, co-edits, and revoke blocks a 
     const guestB = await guestContextB.newPage();
     await openDocument(guestA, link.replace(HOST, "").replace(/^/, ""));
     await openDocument(guestB, link.replace(HOST, "").replace(/^/, ""));
+
+    for (const width of [320, 375, 768, 1280, 1440]) {
+      await guestA.setViewportSize({ width, height: 812 });
+      const dimensions = await guestA.evaluate(() => ({
+        body: document.body.scrollWidth,
+        root: document.documentElement.scrollWidth,
+        client: document.documentElement.clientWidth,
+      }));
+      expect(dimensions.body, `guest body overflow at ${width}px`).toBeLessThanOrEqual(width);
+      expect(dimensions.root, `guest document overflow at ${width}px`).toBeLessThanOrEqual(width);
+      expect(dimensions.client).toBe(width);
+      if (width === 375) await guestA.screenshot({ path: testInfo.outputPath("sheet-guest-edit-mobile.png") });
+    }
 
     await setCell(guestA, "shared edit from guest");
     await expect.poll(() => readCell(guestB)).toBe("shared edit from guest");

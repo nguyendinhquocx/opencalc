@@ -25,6 +25,7 @@ import {
   ocOverlayHost,
   state,
   status,
+  t,
 } from "./editor.core.js";
 import { selectionSummary, updateStats } from "./editor.selection.js";
 
@@ -131,7 +132,17 @@ let seenAt = "";
 /// connection — and so must not be taken down by a selection change.
 export function holdStatus(text) {
   if (!status) return;
-  status.textContent = text;
+  const key = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  let translated = t(`status.${text}`, t(`ui.copy.${key}`, text));
+  // Refused / stopped arrive as "prefix: detail" — localize the prefix, keep
+  // the server's detail verbatim; loss causes are translated at their source
+  // (`lostNotice`), so anything else passes through untouched.
+  if (text.startsWith("not saved:")) {
+    translated = `${t("status.not-saving", "Not saving")}: ${text.slice("not saved:".length).trim()}`;
+  } else if (text.startsWith("disconnected:")) {
+    translated = `${t("status.disconnected", "Disconnected")}: ${text.slice("disconnected:".length).trim()}`;
+  }
+  status.textContent = translated;
   if (status.firstChild) held.add(status.firstChild);
 }
 

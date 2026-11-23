@@ -189,15 +189,18 @@ import {
 } from "./editor.geometry.js";
 import {
   availableLocales,
+  catalogCoverage,
   errText,
   fmtNum,
   friendlyFormulaError,
   friendlyOpenError,
   getLocale,
+  initializeI18n,
   hideSignatureTip,
   hideTip,
   relabel,
   relabelMenubar,
+  registerCommandMessages,
   setLocalePicker,
   setMessages,
   setTip,
@@ -653,6 +656,7 @@ export {
 } from "./editor.geometry.js";
 export {
   availableLocales,
+  catalogCoverage,
   errText,
   fmtNum,
   friendlyFormulaError,
@@ -662,6 +666,7 @@ export {
   hideTip,
   relabel,
   relabelMenubar,
+  registerCommandMessages,
   setLocalePicker,
   setMessages,
   setTip,
@@ -5296,7 +5301,17 @@ async function pivotDialog() {
 // string rather than showing a key, so partial coverage degrades to "some of it
 // is translated" rather than to gibberish.
 
-export let locale = "en-US";
+function initialLocale() {
+  try {
+    const stored = localStorage.getItem("sheet-locale");
+    if (stored === "vi" || stored === "en-US") return stored;
+    const requested = new URL(location.href).searchParams.get("locale");
+    if (requested === "vi" || requested === "en-US") return requested;
+  } catch { /* a private host or non-browser embed keeps the default */ }
+  return "en-US";
+}
+
+export let locale = initialLocale();
 export const messages = new Map();
 
 /// Look a message up, falling back to the English text it was keyed from.
@@ -5305,7 +5320,9 @@ export const messages = new Map();
 /// restating the language.
 
 export function setLocale(next) {
-  locale = next || "en-US";
+  locale = next === "vi" ? "vi" : "en-US";
+  try { localStorage.setItem("sheet-locale", locale); } catch { /* private storage */ }
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = locale;
   syncLocalePicker();
   relabel();
 }
@@ -11949,9 +11966,9 @@ export async function collaborate({ url, token, document: documentKey, onStatus,
   //   * `null`       — the cause has not arrived yet; say only the half that
   //                    is true of both, rather than guessing one.
   const lostNotice = (why) => {
-    const gone = "edits you made while disconnected were not saved";
-    if (why === "desynced") return `lost the shared history — ${gone}`;
-    if (why === "unresumed") return `reconnected to a different server — ${gone}`;
+    const gone = t("status.lost-edits", "edits you made while disconnected were not saved");
+    if (why === "desynced") return t("status.lost-desynced", "lost the shared history — edits you made while disconnected were not saved");
+    if (why === "unresumed") return t("status.lost-unresumed", "reconnected to a different server — edits you made while disconnected were not saved");
     return gone;
   };
 
@@ -12308,6 +12325,9 @@ let instanceKey = "";
 
 async function main() {
   bindElements();
+  initializeI18n();
+  if (typeof document !== "undefined" && document.documentElement) document.documentElement.lang = locale;
+  setLocalePicker(!HIDDEN_CHROME.includes("localepicker"));
   // The document lives in wasm memory and nowhere else — no autosave, no draft.
   // Closing the tab, reloading, or pressing Back discarded it without a word.
   //
@@ -12413,6 +12433,8 @@ async function main() {
   }
   relabel();
   registerShellCommands();
+  registerCommandMessages();
+  relabel();
   seed(PARAMS.get("sample") === "demo");
   renderTabs();
   resize();

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sheet</title>
+<link rel="icon" type="image/svg+xml" href="/editor/icons/table.svg">
+<style>
+  :root { color-scheme: light; font: 15px/1.55 system-ui, sans-serif; color: #111; background: #fff; }
+  body { max-width: 26rem; margin: 20vh auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.25rem; font-weight: 600; }
+  p { color: #666; }
+  :focus-visible { outline: 2px solid #4a4a4a; outline-offset: 2px; }
+  button { min-height: 44px; border: 0; border-radius: .5rem; padding: .5rem .8rem; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  button:hover { background: #f3f3f3; }
+</style>
+<h1 data-i18n="brand.name">Sheet</h1>
+<p id="note" role="status" aria-live="polite" data-i18n="document.denied">Liên kết không hợp lệ hoặc đã bị thu hồi. Hãy xin lại liên kết từ chủ sở hữu.</p>
+<button id="locale" type="button" data-i18n="locale.switch" data-i18n-attr="aria-label:locale.switchTitle">EN</button>
+<script type="module">
+  import { applySheetLocale, currentSheetLocale } from "/editor/sheet.i18n.js";
+  let locale = applySheetLocale(currentSheetLocale());
+  document.getElementById("locale").addEventListener("click", () => {
+    locale = applySheetLocale(locale === "vi" ? "en-US" : "vi");
+  });
+</script>
+</html>
