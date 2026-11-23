@@ -31,6 +31,7 @@ fn config(name: &str) -> std::sync::Arc<Config> {
         audience: "a".into(),
         admin_token: None,
         owner_secret: Some(SECRET.into()),
+        trusted_networks: Vec::new(),
         owner_sessions: Arc::new(OwnerSessions::new()),
         login_limiter: Arc::new(LoginLimiter::new()),
     })
@@ -112,6 +113,26 @@ async fn request(
         builder = builder.header(*name, *value);
     }
     app.oneshot(builder.body(body).unwrap()).await.unwrap()
+}
+
+async fn request_from_peer(
+    app: axum::Router,
+    method: &str,
+    uri: &str,
+    extra_headers: &[(&str, &str)],
+    body: Body,
+    peer: &str,
+) -> axum::response::Response {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in extra_headers {
+        builder = builder.header(*name, *value);
+    }
+    let peer: std::net::SocketAddr = format!("{peer}:8080").parse().unwrap();
+    let mut request = builder.body(body).unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
+    app.oneshot(request).await.unwrap()
 }
 
 async fn get(app: axum::Router, uri: &str, cookie: Option<&str>) -> axum::response::Response {
@@ -531,4 +552,91 @@ fn owner_access_constant_time_eq_agrees_with_equality() {
     assert!(!constant_time_eq("same", "samе")); // different length, Cyrillic е
     assert!(!constant_time_eq("", "x"));
     assert!(constant_time_eq("", ""));
+}
+
+// --- Trusted networks (ADR-033) ----------------------------------------------
+
+/// A config that trusts only the statically-addressed proxy container, as the
+/// compose deployment does; the secret gate stays armed beside it.
+fn trusted_config(name: &str) -> std::sync::Arc<Config> {
+    let mut cfg = config(name);
+    let trusted = Arc::get_mut(&mut cfg).expect("config not shared yet");
+    trusted.trusted_networks = parse_cidrs("172.18.0.4/32").unwrap();
+    cfg
+}
+
+/// The response body as lossy UTF-8 for a substring assert.
+async fn body_contains(response: axum::response::Response, needle: &str) -> bool {
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&body).contains(needle)
+}
+
+/// **The pinned proxy peer is the owner: the home opens with no session cookie.**
+#[tokio::test]
+async fn owner_access_a_trusted_proxy_peer_opens_home_without_a_session() {
+    let app = build_router(trusted_config("proxy-open"));
+    let response = request_from_peer(app, "GET", "/", &[], Body::empty(), "172.18.0.4").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // The workspace, not the gate: the recent-sheets shell.
+    assert!(body_contains(response, "id=\"recent\"").await);
+}
+
+/// **Another bridge peer cannot claim the proxy's IP in X-Real-IP.**
+#[tokio::test]
+async fn owner_access_an_untrusted_peer_cannot_spoof_the_proxy_header() {
+    let app = build_router(trusted_config("proxy-closed"));
+    let response = request_from_peer(
+        app,
+        "GET",
+        "/",
+        &[("x-real-ip", "172.18.0.4")],
+        Body::empty(),
+        "172.18.0.5",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_contains(response, "id=\"owner-login\"").await);
+}
+
+/// **The trusted proxy peer can create documents without a secret.**
+#[tokio::test]
+async fn owner_access_a_trusted_proxy_peer_creates_documents() {
+    let app = build_router(trusted_config("proxy-create"));
+    let response = request_from_peer(
+        app,
+        "POST",
+        "/api/documents",
+        &[
+            ("content-type", "application/json"),
+            ("origin", "http://100.101.102.103"),
+            ("host", "100.101.102.103"),
+        ],
+        Body::from(r#"{"title":"Tailnet.xlsx"}"#),
+        "172.18.0.4",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+/// **With no trusted ranges configured, even the proxy peer sees the gate.**
+#[tokio::test]
+async fn owner_access_an_empty_trusted_list_keeps_the_secret_gate() {
+    let app = build_router(config("proxy-off"));
+    let response = request_from_peer(app, "GET", "/", &[], Body::empty(), "172.18.0.4").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(body_contains(response, "id=\"owner-login\"").await);
+}
+
+/// **CIDR parsing refuses malformed entries — fail-closed beats guessing.**
+#[test]
+fn owner_access_cidr_parsing_rejects_malformed_entries() {
+    assert!(parse_cidrs("172.18.0.4/32").is_ok());
+    assert!(parse_cidrs("::1/128").is_ok());
+    assert!(parse_cidrs("100.64.0.0").is_err()); // no prefix
+    assert!(parse_cidrs("100.64.0.0/33").is_err()); // beyond IPv4
+    assert!(parse_cidrs("::1/300").is_err()); // beyond IPv6
+    assert!(parse_cidrs("banana/8").is_err()); // not an address
+    assert!(parse_cidrs("100.64.0.0/10, oops").is_err()); // one bad entry spoils all
 }

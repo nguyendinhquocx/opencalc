@@ -205,6 +205,27 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
+/// The client's address as this server sees it: the proxy's `X-Real-IP` when
+/// one is in front (nginx overwrites the header with `$remote_addr`, so a
+/// client cannot choose its own value there), else the socket peer.
+/// Direct deployments and the proxy fall out of the same two facts the rate
+/// limiter has always used (ADR-032, `SEC-SHEET-01`).
+pub fn real_ip(
+    headers: &HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+) -> Option<std::net::IpAddr> {
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .and_then(|v| v.parse::<std::net::IpAddr>().ok())
+    {
+        return Some(real_ip);
+    }
+    peer.map(|addr| addr.ip())
+}
+
 /// The client key for rate limiting: the proxy's `X-Real-IP`, else the socket
 /// address, else one shared bucket.
 ///
@@ -214,18 +235,85 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 /// `X-Real-IP` with `$remote_addr`; direct deployments fall back to the actual
 /// socket peer.
 pub fn client_key(headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> String {
-    if let Some(real_ip) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        return real_ip.to_owned();
-    }
-    match peer {
-        Some(addr) => addr.ip().to_string(),
+    match real_ip(headers, peer) {
+        Some(ip) => ip.to_string(),
         None => "direct".to_owned(),
     }
+}
+
+/// One trusted network, `address/prefix` (IPv4 or IPv6).
+///
+/// ADR-033: a deployment that lives entirely inside a tailnet (or on one
+/// machine's loopback) delegates "who are you" to the network layer, where
+/// membership is the owner's own device list. Configuring those ranges turns
+/// the owner gate from a typed secret into a network fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedCidr {
+    address: std::net::IpAddr,
+    prefix: u8,
+}
+
+/// Parse a comma-separated CIDR list, refusing anything that does not parse.
+///
+/// Fail-closed on purpose: a typo in `OPENCALC_TRUSTED_CIDRS` must stop the
+/// server, not quietly leave the gate closed (or worse, open on a wider net
+/// than the operator typed).
+pub fn parse_cidrs(raw: &str) -> Result<Vec<TrustedCidr>, String> {
+    let mut networks = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let Some((address, prefix)) = entry.rsplit_once('/') else {
+            return Err(format!("{entry}: expected `address/prefix`"));
+        };
+        let address: std::net::IpAddr = address.parse().map_err(|why| format!("{entry}: {why}"))?;
+        let prefix: u8 = prefix
+            .parse()
+            .map_err(|why| format!("{entry}: bad prefix length: {why}"))?;
+        let max = match address {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        if prefix > max {
+            return Err(format!("{entry}: prefix exceeds /{max}"));
+        }
+        networks.push(TrustedCidr { address, prefix });
+    }
+    Ok(networks)
+}
+
+/// Whether `ip` falls inside the network: the first `prefix` bits must match.
+fn cidr_contains(network: &TrustedCidr, ip: std::net::IpAddr) -> bool {
+    let (net, candidate) = match (network.address, ip) {
+        (std::net::IpAddr::V4(net), std::net::IpAddr::V4(candidate)) => {
+            (net.octets().to_vec(), candidate.octets().to_vec())
+        }
+        (std::net::IpAddr::V6(net), std::net::IpAddr::V6(candidate)) => {
+            (net.octets().to_vec(), candidate.octets().to_vec())
+        }
+        // Different families never nest.
+        _ => return false,
+    };
+    let (whole, rest) = (network.prefix as usize / 8, network.prefix % 8);
+    if candidate.len() < whole {
+        return false;
+    }
+    net[..whole] == candidate[..whole]
+        && (rest == 0 || net[whole] >> (8 - rest) == candidate[whole] >> (8 - rest))
+}
+
+/// Whether the *socket peer itself* is on a network the operator trusted with
+/// the owner's keys (ADR-033; configured through `OPENCALC_TRUSTED_CIDRS`).
+/// Do not use `X-Real-IP` here: a sibling container can forge that header. A
+/// reverse-proxy deployment pins and trusts only the proxy container's bridge
+/// IP; a direct deployment can trust its actual client CIDR. An empty list
+/// answers no, keeping the secret-gated behaviour as the default.
+pub fn trusted_network(config: &Config, peer: Option<std::net::SocketAddr>) -> bool {
+    !config.trusted_networks.is_empty()
+        && peer.is_some_and(|addr| {
+            config
+                .trusted_networks
+                .iter()
+                .any(|net| cidr_contains(net, addr.ip()))
+        })
 }
 
 /// The authority a request claims to come from, for the origin check.
@@ -324,7 +412,7 @@ pub fn unauthorized() -> Response {
 /// so the guard's shape does not change when they do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Evidence {
-    /// A live owner session.
+    /// Owner authority, from a live session or a trusted network peer.
     Owner,
     /// A guest scoped to one document at one role.
     Guest {
@@ -337,16 +425,26 @@ pub enum Evidence {
 
 /// Verify a request's cookies and return what it may do.
 ///
-/// Owner comes from the session table; a guest comes from the exchanged share
-/// cookie, re-checked against the grant store on **every** request — so a
-/// revoke or rotate takes effect on the next request without any cache to
-/// invalidate. This is the one function both the guard and the handler-level
-/// checks call, so "is this allowed" has exactly one answer and no second,
-/// driftier copy of it anywhere in the router.
-pub(crate) async fn evidence(config: &Config, headers: &HeaderMap) -> Option<Evidence> {
+/// Owner comes from the session table, or — when the deployment names trusted
+/// socket peers (`OPENCALC_TRUSTED_CIDRS`, ADR-033) — from the actual address
+/// that connected to this host. In the sandbox, Tailscale gates the published
+/// proxy interface and this is the pinned proxy container, not a forwarded
+/// client address. A guest comes from the exchanged share cookie, re-checked against the grant
+/// store on **every** request — so a revoke or rotate takes effect on the next
+/// request without any cache to invalidate. This is the one function both the
+/// guard and the handler-level checks call, so "is this allowed" has exactly
+/// one answer and no second, driftier copy of it anywhere in the router.
+pub(crate) async fn evidence(
+    config: &Config,
+    headers: &HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+) -> Option<Evidence> {
     if let Some(id) = cookie_value(headers, OWNER_COOKIE)
         && config.owner_sessions.verify(&id)
     {
+        return Some(Evidence::Owner);
+    }
+    if trusted_network(config, peer) {
         return Some(Evidence::Owner);
     }
     if let Some(token) = cookie_value(headers, GUEST_COOKIE)
@@ -360,7 +458,8 @@ pub(crate) async fn evidence(config: &Config, headers: &HeaderMap) -> Option<Evi
     None
 }
 
-/// Axum middleware: every route it wraps requires the **owner's** session.
+/// Axum middleware: every route it wraps requires **owner evidence** — a live
+/// session or an explicitly trusted socket peer.
 ///
 /// A guest has its own routes (`/d/{id}`, `/session`, `download`), which check
 /// `Evidence` themselves; here a grant is not enough, and mutations
@@ -380,12 +479,19 @@ pub async fn owner_guard(
             .into_response();
     }
     if !matches!(
-        evidence(&config, req.headers()).await,
+        evidence(&config, req.headers(), peer_of(&req)).await,
         Some(Evidence::Owner)
     ) {
         return unauthorized();
     }
     next.run(req).await
+}
+
+/// The request's socket peer, read out of the extensions a middleware sees.
+fn peer_of(req: &Request) -> Option<std::net::SocketAddr> {
+    req.extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0)
 }
 
 /// The peer address, when the server knows one.
@@ -465,10 +571,11 @@ pub async fn owner_login(
 pub async fn owner_logout(
     State(config): State<std::sync::Arc<Config>>,
     headers: HeaderMap,
+    peer: MaybePeer,
 ) -> Response {
     // The id arrives only when the cookie was live; revoking it makes the
     // table itself forget, not just the browser.
-    if evidence(&config, &headers).await.is_some()
+    if evidence(&config, &headers, peer.0).await.is_some()
         && let Some(id) = cookie_value(&headers, OWNER_COOKIE)
     {
         config

@@ -31,6 +31,7 @@ fn config(name: &str) -> Arc<Config> {
         audience: "a".into(),
         admin_token: None,
         owner_secret: Some("owner-secret".into()),
+        trusted_networks: Vec::new(),
         owner_sessions: Arc::new(auth::OwnerSessions::new()),
         login_limiter: Arc::new(auth::LoginLimiter::new()),
     })

@@ -14,13 +14,22 @@ contract, ADR-012's stateless server, ADR-011's server-side OT — stays as it i
 
 Three principals, and only the first holds a credential:
 
-- **Owner** — one, not an account system. A secret read from `OPENCALC_OWNER_SECRET_FILE`
+- **Owner** — one, not an account system. Two doors, never both required: a secret read from `OPENCALC_OWNER_SECRET_FILE`
   (through `casual-calc-secrets`, so `FOO` + `FOO_FILE` both set is refused, and an empty file
-  is refused rather than treated as unset). `POST /owner/login` compares it and sets a session
+  is refused rather than treated as unset), `POST /owner/login` compares it and sets a session
   cookie: `HttpOnly`, `SameSite=Lax`, `Secure` when the request arrived over HTTPS. Wrong
   secret gets a generic refusal that does not say what was wrong; login attempts are
   rate-limited per client address. The secret never reaches a query string, a log line or a
-  tracked file.
+  tracked file. Or — when the deployment names trusted ranges through
+  `OPENCALC_TRUSTED_CIDRS` (ADR-033) — the network the request arrived through is the credential. Behind Docker Desktop NAT the host
+  does not see the caller's Tailscale IP. The sandbox binds Nginx only to the laptop's
+  Tailscale IP (`OPENCALC_BIND_IP`) — the outer device-membership gate — then pins the Nginx
+  container to `172.18.0.4` and trusts only that socket peer `/32` (`OPENCALC_TRUSTED_CIDRS`),
+  not the whole bridge subnet and not a spoofable forwarded header. The exact proxy peer carries
+  the owner's authority with no cookie and no secret. Ranges
+  fail closed: one malformed entry stops the server at boot rather than narrowing the trust
+  silently. The secret door stays in the code as the fallback for deployments without a
+  trusted-network door.
 - **Guest** — no account, no login. Holds one thing: a **share grant**, a random ≥128-bit
   token scoped to exactly one document and one role (`edit` default, `view`). The grant is a
   bearer capability: whoever holds the link has the role until the owner rotates or revokes.

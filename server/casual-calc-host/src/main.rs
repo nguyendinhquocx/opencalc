@@ -82,11 +82,18 @@ struct Config {
     admin_token: Option<String>,
     /// The one owner's secret, read through `casual-calc-secrets` so the
     /// `_FILE` form is the ordinary path (ADR-032). `None` means the owner
-    /// gate is closed in both directions: nothing authenticates, every
-    /// privileged route refuses.
+    /// gate has no secret to check: nothing authenticates by password, and
+    /// every privileged route then answers only to trusted networks — or, if
+    /// none are configured either, refuses.
     owner_secret: Option<String>,
-    /// Live owner sessions. In memory, on purpose — a restart logs the owner
-    /// out rather than growing a second store that must itself be secured.
+    /// Socket-peer ranges trusted with the owner's authority (ADR-033).
+    /// Direct deployments may trust a private client network; behind a proxy,
+    /// pin only that proxy's socket address. Never use forwarded headers as
+    /// owner evidence. Empty keeps the secret gate as the only door.
+    trusted_networks: Vec<auth::TrustedCidr>,
+    /// Live owner sessions for the ADR-032 fallback. In memory, on purpose —
+    /// a restart clears password sessions; an ADR-033 trusted-network path
+    /// remains available because it is based on the socket peer, not a cookie.
     owner_sessions: Arc<auth::OwnerSessions>,
     /// Login failure rate limiting, keyed by client.
     login_limiter: Arc<auth::LoginLimiter>,
@@ -935,8 +942,9 @@ async fn download(
     State(config): State<Arc<Config>>,
     Path(id): Path<String>,
     headers: axum::http::HeaderMap,
+    peer: auth::MaybePeer,
 ) -> Response {
-    match auth::evidence(&config, &headers).await {
+    match auth::evidence(&config, &headers, peer.0).await {
         Some(auth::Evidence::Owner) => {}
         Some(auth::Evidence::Guest { document, role })
             if document == id && role == share::ROLE_EDIT => {}
@@ -968,7 +976,7 @@ async fn download(
 #[derive(Deserialize)]
 struct Joining {
     name: Option<String>,
-    // `view` is gone (ADR-032): the role comes from the owner session or the
+    // `view` is gone (ADR-032): the role comes from owner evidence or the
     // exchanged grant, never from a query parameter the client chooses. A
     // stale `?view=1` in an old link is simply ignored.
 }
@@ -1051,8 +1059,9 @@ async fn session(
     Path(id): Path<String>,
     Query(joining): Query<Joining>,
     headers: axum::http::HeaderMap,
+    peer: auth::MaybePeer,
 ) -> Response {
-    let evidence = auth::evidence(&config, &headers).await;
+    let evidence = auth::evidence(&config, &headers, peer.0).await;
     let is_owner = matches!(evidence, Some(auth::Evidence::Owner));
     // `&'static str` on purpose: the two roles are protocol vocabulary, and
     // minting wants the static form. Anything else the store might say — a
@@ -1095,10 +1104,10 @@ async fn session(
 /// once and then explains, and "it was only a demo" is not a thing anybody says
 /// afterwards.
 fn admin_ok(config: &Config, headers: &axum::http::HeaderMap) -> bool {
-    // The owner session is the primary gate (enforced by the shared router
+    // Owner evidence is the primary gate (enforced by the shared router
     // layer). Keep the old optional admin token as an explicit second factor
     // for deployments that already configured it; unset means the owner
-    // session alone is sufficient, not that the owner is locked out.
+    // network/session evidence alone is sufficient.
     config.admin_token.as_deref().is_none_or(|expected| {
         headers
             .get("x-admin-token")
@@ -1225,11 +1234,15 @@ async fn admin_page() -> Html<&'static str> {
     Html(include_str!("admin.html"))
 }
 
-async fn index(State(config): State<Arc<Config>>, headers: axum::http::HeaderMap) -> Response {
+async fn index(
+    State(config): State<Arc<Config>>,
+    headers: axum::http::HeaderMap,
+    peer: auth::MaybePeer,
+) -> Response {
     // The gate and the home are the same URL. An owner sees the workspace, an
     // outsider sees the login form, and a *guest* is denied — guest access is
     // only for the one document in the grant, never for the owner home.
-    match auth::evidence(&config, &headers).await {
+    match auth::evidence(&config, &headers, peer.0).await {
         Some(auth::Evidence::Owner) => Html(include_str!("index.html")).into_response(),
         Some(auth::Evidence::Guest { .. }) => {
             (StatusCode::FORBIDDEN, Html(DENIED_HTML)).into_response()
@@ -1249,12 +1262,13 @@ async fn open_doc(
     // the refusal.
     Path(id): Path<String>,
     headers: axum::http::HeaderMap,
+    peer: auth::MaybePeer,
 ) -> Response {
     // The document id in the URL is an *address*, not a capability (ADR-032).
     // The owner always passes; a guest passes only for the document their
     // grant names — a grant for another document reads exactly like no grant,
     // because the difference between them is one directory entry.
-    match auth::evidence(&config, &headers).await {
+    match auth::evidence(&config, &headers, peer.0).await {
         Some(auth::Evidence::Owner) => Html(include_str!("document.html")).into_response(),
         Some(auth::Evidence::Guest { document, .. }) if document == id => {
             Html(include_str!("document.html")).into_response()
@@ -1360,12 +1374,24 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        // Trusted networks, comma-separated CIDRs (ADR-033). A range that
+        // fails to parse stops the server: a typo must not silently narrow
+        // (or widen) who the network layer says the owner is.
+        trusted_networks: match auth::parse_cidrs(
+            &std::env::var("OPENCALC_TRUSTED_CIDRS").unwrap_or_default(),
+        ) {
+            Ok(networks) => networks,
+            Err(why) => {
+                tracing::error!(%why, "OPENCALC_TRUSTED_CIDRS is not a valid CIDR list");
+                std::process::exit(1);
+            }
+        },
         owner_sessions: Arc::new(auth::OwnerSessions::new()),
         login_limiter: Arc::new(auth::LoginLimiter::new()),
     });
-    if config.owner_secret.is_none() {
+    if config.owner_secret.is_none() && config.trusted_networks.is_empty() {
         tracing::warn!(
-            "no owner secret configured; every owner route is refused until one is supplied"
+            "no owner secret and no trusted networks configured; every owner route is refused until one is supplied"
         );
     }
     for name in casual_calc_secrets::unknown_secret_files(
@@ -1629,6 +1655,7 @@ mod endpoint_tests {
             audience: "a".into(),
             admin_token: None,
             owner_secret: Some("test-owner-secret".into()),
+            trusted_networks: Vec::new(),
             owner_sessions: Arc::new(auth::OwnerSessions::new()),
             login_limiter: Arc::new(auth::LoginLimiter::new()),
         }
@@ -1755,6 +1782,7 @@ mod version_tests {
             audience: "a".into(),
             admin_token: None,
             owner_secret: Some("test-owner-secret".into()),
+            trusted_networks: Vec::new(),
             owner_sessions: Arc::new(auth::OwnerSessions::new()),
             login_limiter: Arc::new(auth::LoginLimiter::new()),
         })
@@ -2155,6 +2183,7 @@ mod integrity_tests {
             audience: "a".into(),
             admin_token: None,
             owner_secret: Some("test-owner-secret".into()),
+            trusted_networks: Vec::new(),
             owner_sessions: Arc::new(auth::OwnerSessions::new()),
             login_limiter: Arc::new(auth::LoginLimiter::new()),
         }
