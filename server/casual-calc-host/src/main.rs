@@ -1765,9 +1765,7 @@ mod endpoint_tests {
     #[tokio::test]
     async fn share_config_exposes_the_guest_base() {
         use tower::ServiceExt;
-        for (base, expect_contains) in
-            [("https://sheets.quoc.app", true), ("", false)]
-        {
+        for (base, expect_contains) in [("https://sheets.quoc.app", true), ("", false)] {
             let app = axum::Router::new()
                 .route("/api/share-config", axum::routing::get(share_config))
                 .with_state(test_config(base));

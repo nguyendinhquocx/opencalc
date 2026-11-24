@@ -20,27 +20,26 @@ Three principals, and only the first holds a credential:
   cookie: `HttpOnly`, `SameSite=Lax`, `Secure` when the request arrived over HTTPS. Wrong
   secret gets a generic refusal that does not say what was wrong; login attempts are
   rate-limited per client address. The secret never reaches a query string, a log line or a
-  tracked file. Or — when the deployment names trusted ranges through
-  `OPENCALC_TRUSTED_CIDRS` (ADR-033) — the network the request arrived through is the credential. Behind Docker Desktop NAT the host
-  does not see the caller's Tailscale IP. The sandbox binds Nginx only to the laptop's
-  Tailscale IP (`OPENCALC_BIND_IP`) — the outer device-membership gate — then pins the Nginx
-  container to `172.18.0.4` and trusts only that socket peer `/32` (`OPENCALC_TRUSTED_CIDRS`),
-  not the whole bridge subnet and not a spoofable forwarded header. The exact proxy peer carries
-  the owner's authority with no cookie and no secret. Ranges
-  fail closed: one malformed entry stops the server at boot rather than narrowing the trust
-  silently. The secret door stays in the code as the fallback for deployments without a
-  trusted-network door.
+  tracked file. A deployment may also trust exact socket peers through
+  `OPENCALC_TRUSTED_CIDRS` (ADR-033); trust is based on the TCP peer, never a forwarded
+  header. Ranges fail closed: a malformed entry stops the server at boot. The secret+cookie
+  gate stays as a fallback when no trusted peer matches. The laptop sandbox binds its owner
+  proxy only to the laptop Tailscale IP and trusts only the pinned peer `172.18.0.4/32` — not
+  the whole bridge subnet. ProDesk has two distinct listeners: `sheet.quoc.app` goes through
+  Cloudflare Access and the pinned owner proxy `192.168.32.4/32`; `sheets.quoc.app` goes
+  through `proxy-guest` at `.5`, deliberately **not** trusted. Cloudflare Access is the
+  external identity gate; only after it admits the request does the owner proxy socket peer
+  carry owner authority. The guest proxy cannot acquire that authority by forging a header.
 - **Guest** — no account, no login. Holds one thing: a **share grant**, a random ≥128-bit
   token scoped to exactly one document and one role (`edit` default, `view`). The grant is a
   bearer capability: whoever holds the link has the role until the owner rotates or revokes.
   Revision 1 (tailnet-only) omitted the warning copy by owner decision. SHEET-10 restored
-  the bearer-link disclosure in the share dialog (VI/EN) before the external guest route went
-  live, as this section requires. Two deployments now share this design: the laptop sandbox
-  keeps ADR-033 tailnet trust (`OPENCALC_TRUSTED_CIDRS` pins the proxy peer) and no owner
-  secret; the ProDesk public deployment (cloudflared tunnel, `sheet.quoc.app`) runs with an
-  **empty** trusted list, so the ADR-032 secret gate + session cookie is the only owner door,
-  and both the collab signing key and the owner secret travel as mounted `_FILE` secrets,
-  never inline env vars (`docker inspect` shows file paths only).
+  the bearer-link disclosure in the share dialog (VI/EN) before any external guest route went
+  live. On ProDesk, the owner copies links from `sheet.quoc.app`; `OPENCALC_SHARE_BASE_URL`
+  makes them point to `https://sheets.quoc.app/share#t=...`. This guest hostname bypasses
+  Cloudflare Access by design, but is served by a separate deny-by-default nginx listener;
+  the host still requires a valid scoped grant for document/session/download routes. The
+  warning stays adjacent to Copy because this URL is a forwardable bearer credential.
 - **Agent** — MCP stdio file mode against `--root data`, as today. It receives no owner
   secret, no grant, no network route; its only coupling to the host is writing
   host-compatible files into the same store, so agent-created workbooks appear in the owner's
@@ -135,19 +134,21 @@ exactly the hole this closes.
 
 ## Session-token separation
 
-`OPENCALC_SHARED_SECRET` (HS256 signing of collab JWTs) stays via env in this local-only
-phase; migrating it to `OPENCALC_SHARED_SECRET_FILE` belongs to the remote phase with
-`.env.example`/gitignore work. `OPENCALC_OWNER_SECRET_FILE` joins the host's literal
-`SECRET_FILES` list so a misspelling is named in the log. Owner sessions are signed with a
-**purpose-derived** key (the owner secret), share exchanges are checked against grant state —
-no key is shared across purposes, so rotating one never silently invalidates the other.
+`OPENCALC_SHARED_SECRET` (HS256 signing of collab JWTs) and `OPENCALC_OWNER_SECRET` both use
+mounted `_FILE` secrets in deployment; compose passes file paths only, never values. Host,
+collab and optional WOPI read the signing key through `casual-calc-secrets::env_secret`, and
+refuse ambiguous inline+file configuration. `OPENCALC_OWNER_SECRET_FILE` is in the host's
+literal `SECRET_FILES` list so a misspelling is named in the log. Owner sessions use a
+purpose-derived key (the owner secret); share exchanges are checked against grant state — no
+key is shared across purposes, so rotating one never silently invalidates the other.
 
 ## What this does not change
 
 Formula syntax, workbook semantics, the calc engine, crate/package names, the collab wire
-contract and `PROTOCOL_VERSION`. MCP keeps its stdio/file-root security model. Nothing here
-opens DNS, TLS or a public port; remote exposure waits for the owner's host decision and its
-own gate.
+contract and `PROTOCOL_VERSION`. MCP keeps its stdio/file-root security model. SHEET-11
+opens guest access through an outbound Cloudflare Tunnel, not an inbound host port: Cloudflare
+Access guards the owner hostname; a separate guest hostname reaches only the share surface.
+DNS/TLS and Access policy are owner-controlled deployment gates.
 
 ## How it gets verified
 
@@ -156,8 +157,9 @@ own gate.
   existence (`owner_access_*` host tests).
 - Wrong secret refused generically; repeated attempts hit the rate limit; owner mutations
   reject cross-origin/CSRF; cookie flags asserted (`owner_access_*`).
-- Proxy config denies content/callback/admin from the public listener while the compose-internal
-  path still works (`docker compose config` stays loopback-bound).
+- Owner hostname `sheet.quoc.app` is guarded by Cloudflare Access (unauthenticated requests get 302); only after that edge gate does the pinned owner proxy peer `192.168.32.4/32` carry owner authority.
+- Guest hostname `sheets.quoc.app` is served by proxy peer `192.168.32.5`, which is not trusted. It returns 404 for owner home/list/admin/upload/share-management routes and allows only the share/document/editor/font/collab surface; host still enforces scoped grants.
+- The tunnel is outbound-only; origins bind to ProDesk loopback. Signing key and owner secret are mounted `_FILE`; `docker inspect` exposes paths, not values.
 - A minted grant exchanges once, opens exactly its document, gets its role from the server;
   rotate/revoke stops exchange and new sessions; revoked and invalid links look identical
   (`share_grant_*`, `token_*`).
