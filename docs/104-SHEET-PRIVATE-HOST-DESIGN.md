@@ -157,8 +157,10 @@ DNS/TLS and Access policy are owner-controlled deployment gates.
   existence (`owner_access_*` host tests).
 - Wrong secret refused generically; repeated attempts hit the rate limit; owner mutations
   reject cross-origin/CSRF; cookie flags asserted (`owner_access_*`).
-- Owner hostname `sheet.quoc.app` is guarded by Cloudflare Access (unauthenticated requests get 302); only after that edge gate does the pinned owner proxy peer `192.168.32.4/32` carry owner authority.
-- Guest hostname `sheets.quoc.app` is served by proxy peer `192.168.32.5`, which is not trusted. It returns 404 for owner home/list/admin/upload/share-management routes and allows only the share/document/editor/font/collab surface; host still enforces scoped grants.
+- Owner hostname `sheet.quoc.app` is guarded by Cloudflare Access (unauthenticated requests get 302); only after that edge gate does the pinned owner proxy peer `192.168.33.4/32` carry owner authority.
+- ProDesk runs two physically separate compose networks so the trusted peer can never point at the guest listener regardless of IPAM order (2026-11-24 incident: `proxy-guest` raced into the pinned owner IP on a shared subnet): `owner-net 192.168.33.0/24` holds the owner proxy `.4` (the trusted peer, only after Cloudflare Access admits the request), and `guest-net 192.168.34.0/24` holds `proxy-guest` `.4`, deliberately untrusted. Host `.2` and collab `.3` join both.
+- Both ProDesk listeners forward `X-Forwarded-Proto https` (the tunnel hop is plain HTTP), so the host derives `wss://sheets.quoc.app/collab` for guests and `wss://sheet.quoc.app/collab` for the owner — an HTTPS page connecting to `ws://` was refused by browsers as mixed content before this.
+- Guest hostname `sheets.quoc.app` is served by the untrusted guest proxy. It returns 404 for owner home/list/admin/upload/share-management routes and allows only the share/document/editor/font/collab surface; host still enforces scoped grants.
 - The tunnel is outbound-only; origins bind to ProDesk loopback. Signing key and owner secret are mounted `_FILE`; `docker inspect` exposes paths, not values.
 - A minted grant exchanges once, opens exactly its document, gets its role from the server;
   rotate/revoke stops exchange and new sessions; revoked and invalid links look identical
