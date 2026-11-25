@@ -187,6 +187,7 @@ import {
   usedBounds,
   valueExtent,
 } from "./editor.geometry.js";
+export { boundaryAtForTest, geometrySnapshotForTest } from "./editor.geometry.js";
 import {
   availableLocales,
   catalogCoverage,
@@ -9154,10 +9155,24 @@ function wireEvents() {
     const hmd = hiddenMarkAt(px, py);
     if (hmd) { unhideMark(hmd); return; }
     // Double-clicking a column or row boundary auto-fits it to its content.
+    // Excel semantics: when the selection spans several columns (or rows),
+    // the boundary double-click fits *every selected track*, not just the one
+    // whose edge was grabbed — that is why people multi-select headers first.
+    // A boundary outside the selection keeps the single-track behaviour, and
+    // a single-column (or single-row) selection never widens the gesture.
     const hb = boundaryAt(px, py);
     if (hb) {
-      if (hb.axis === "col") autofitColumn(hb.index);
-      else autofitRow(hb.index);
+      const r = effectiveRange();
+      if (hb.axis === "col") {
+        if (r.c1 > r.c0 && hb.index >= r.c0 && hb.index <= r.c1)
+          for (let i = r.c0; i <= r.c1; i++) autofitColumn(i);
+        else autofitColumn(hb.index);
+      } else {
+        if (r.r1 > r.r0 && hb.index >= r.r0 && hb.index <= r.r1)
+          for (let i = r.r0; i <= r.r1; i++) autofitRow(i);
+        else autofitRow(hb.index);
+      }
+      draw();
       return;
     }
     const hit = cellAt(px, py);

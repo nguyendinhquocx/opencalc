@@ -504,3 +504,23 @@ export function relayout() {
   invalidateGrowth();
   resize();
 }
+
+/// Test hook: the grid's live geometry, so a test can aim a pointer at a
+/// header or a boundary without hardcoding layout constants (SHEET-11
+/// multi-track autofit).
+export function boundaryAtForTest(px, py) {
+  return boundaryAt(px, py);
+}
+
+export function geometrySnapshotForTest() {
+  return {
+    HW,
+    HH,
+    zoom: state.zoom,
+    selectionKind: state.selKind,
+    colX: [...geo.colX],
+    colW: [...geo.colW],
+    rowY: [...geo.rowY],
+    rowH: [...geo.rowH],
+  };
+}

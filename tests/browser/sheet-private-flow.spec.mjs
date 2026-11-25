@@ -64,6 +64,24 @@ async function setCell(page, text, row = 0, column = 0) {
   );
 }
 
+async function gridGeometry(page) {
+  return page.frameLocator("#frame").locator("#grid").evaluate(
+    () => window.opencalcEditor.geometrySnapshotForTest(),
+  );
+}
+
+async function colWidth(page, c) {
+  return page.frameLocator("#frame").locator("#grid").evaluate(
+    (_, c) => window.opencalcEditor.wasmApi().session_col_width(0, c), c,
+  );
+}
+
+async function rowHeight(page, r) {
+  return page.frameLocator("#frame").locator("#grid").evaluate(
+    (_, r) => window.opencalcEditor.wasmApi().session_row_height(0, r), r,
+  );
+}
+
 async function createShare(page, id, role = "edit") {
   return page.evaluate(async ({ id, role }) => {
     const response = await fetch(`/api/documents/${encodeURIComponent(id)}/share`, {
@@ -262,6 +280,132 @@ test("an acknowledged collaborative edit reloads without a leave prompt; pending
   expect(await page.frameLocator("#frame").locator("html").evaluate(
     () => window.opencalcEditor.shouldWarnBeforeUnload(),
   )).toBe(true);
+});
+
+test("double-clicking a boundary fits every selected column, not just the grabbed one", async ({
+  page,
+}) => {
+  await loginOwner(page);
+  const document = await createDocument(page, "Autofit.xlsx");
+  await openDocument(page, document.open);
+  await expect(page.frameLocator("#frame").locator("#grid")).toBeVisible();
+
+  // Column A carries far more text than its default width holds; column B is
+  // short, so a fit changes it too, in the other direction.
+  await setCell(page, "wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", 0, 0);
+  await setCell(page, "ab", 0, 1);
+
+  const grid = page.frameLocator("#frame").locator("#grid");
+  const geo = await grid.evaluate(() => window.opencalcEditor.geometrySnapshotForTest());
+  const rect = await grid.boundingBox();
+  const zoom = geo.zoom || 1;
+  // geo.colX/rowY are canvas-space and already include the header band; the
+  // handler converts screen px back to this space by dividing the zoom.
+  const headerY = rect.y + (geo.HH / 2) * zoom;
+  const colCenter = (c) => rect.x + ((geo.colX[c] + geo.colW[c] / 2) * zoom);
+  // The right edge of column `c`, a pixel inside the grab band.
+  const boundaryRightOf = (c) => rect.x + ((geo.colX[c] + geo.colW[c]) * zoom) + 1;
+
+  const before = { a: await colWidth(page, 0), b: await colWidth(page, 1) };
+
+  // Select the whole columns A and B, then grab the boundary on B's right —
+  // exactly the owner gesture that used to fit only the grabbed track.
+  await page.mouse.click(colCenter(0), headerY);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(colCenter(1), headerY);
+  await page.keyboard.up("Shift");
+  await page.mouse.dblclick(boundaryRightOf(1), headerY);
+
+  const after = { a: await colWidth(page, 0), b: await colWidth(page, 1) };
+  expect(after.a, "column A (wide text) is refitted with the selection").not.toBe(before.a);
+  expect(after.b, "column B (short text) is refitted too, not skipped").not.toBe(before.b);
+});
+
+test("double-clicking a row boundary fits every selected row, not just the grabbed one", async ({
+  page,
+}) => {
+  await loginOwner(page);
+  const document = await createDocument(page, "Autofit rows.xlsx");
+  await openDocument(page, document.open);
+  await expect(page.frameLocator("#frame").locator("#grid")).toBeVisible();
+
+  // Two rows with wrapped text in a narrow column: fitting changes both.
+  // Create both values first, then apply wrap to their range as one fixture step.
+  await setCell(page, "line ".repeat(6).trim(), 1, 3);
+  await setCell(page, "line ".repeat(6).trim(), 2, 3);
+  await page.frameLocator("#frame").locator("#grid").evaluate(() =>
+    window.opencalcEditor.wasmApi().session_set_text_overflow(0, 1, 3, 2, 3, "wrap"),
+  );
+
+  const grid = page.frameLocator("#frame").locator("#grid");
+  const refreshGeo = async () => {
+    // The canvas lives in an iframe. Playwright page-mouse coordinates are
+    // top-level, while getBoundingClientRect inside the frame is frame-local;
+    // keep both explicitly so row-header hits don't drift by the iframe offset.
+    for (let i = 0; i < 20; i++) {
+      const { geo, rect } = await grid.evaluate(() => {
+        const canvas = document.getElementById("grid");
+        const r = canvas.getBoundingClientRect();
+        return {
+          geo: window.opencalcEditor.geometrySnapshotForTest(),
+          rect: { x: r.left, y: r.top, width: r.width, height: r.height },
+        };
+      });
+      const frame = await page.locator("#frame").boundingBox();
+      if (frame && rect.width > 3 && geo.rowH.length > 3)
+        return { geo, rect, frame, zoom: geo.zoom || 1 };
+      await page.waitForTimeout(250);
+    }
+    throw new Error("grid geometry never settled");
+  };
+  // Wrapped rows auto-grow on the first draw, so the geometry must be read
+  // right before each pointer action — a snapshot taken earlier points at
+  // rows that have since moved.
+  const rowHeaderX = async () => {
+    const { geo, rect, frame, zoom } = await refreshGeo();
+    return frame.x + rect.x + (geo.HW / 2) * zoom;
+  };
+  const rowCenter = async (r) => {
+    const { geo, rect, frame, zoom } = await refreshGeo();
+    return frame.y + rect.y + ((geo.rowY[r] + geo.rowH[r] / 2) * zoom);
+  };
+  const before = { r1: await rowHeight(page, 1), r2: await rowHeight(page, 2) };
+
+  // Drag across the row headers: row 1 -> row 3 selects both rows.
+  await page.mouse.move(await rowHeaderX(), await rowCenter(1));
+  await page.mouse.down();
+  await page.mouse.move(await rowHeaderX(), await rowCenter(2), { steps: 6 });
+  await page.mouse.up();
+  const sel = await grid.evaluate(() => window.opencalcEditor.effectiveRange());
+  expect(sel).toEqual({ r0: 1, c0: 0, r1: 2, c1: 3 });
+
+  // Dispatch within the iframe's own viewport coordinate space. The grid's
+  // geometry and canvas rect are read atomically so auto-grown rows cannot
+  // make the test click a stale/hidden boundary.
+  const dblClickResult = await grid.evaluate(() => {
+    const canvas = document.getElementById("grid");
+    const rect = canvas.getBoundingClientRect();
+    const geo = window.opencalcEditor.geometrySnapshotForTest();
+    const zoom = geo.zoom || 1;
+    const x = rect.left + (geo.HW / 2) * zoom;
+    const y = rect.top + (geo.rowY[2] + geo.rowH[2] + 1) * zoom;
+    const hit = window.opencalcEditor.boundaryAtForTest(
+      (x - rect.left) / zoom,
+      (y - rect.top) / zoom,
+    );
+    canvas.dispatchEvent(new MouseEvent("dblclick", {
+      clientX: x,
+      clientY: y,
+      bubbles: true,
+      cancelable: true,
+    }));
+    return { hit, selectionKind: geo.selectionKind };
+  });
+  expect(dblClickResult).toEqual({ hit: { axis: "row", index: 2 }, selectionKind: "rows" });
+
+  const after = { r1: await rowHeight(page, 1), r2: await rowHeight(page, 2) };
+  expect(after.r1, "row 2 (wrapped text) is refitted with the selection").not.toBe(before.r1);
+  expect(after.r2, "row 3 (wrapped text) is refitted too, not skipped").not.toBe(before.r2);
 });
 
 test("an edit share link opens only its document, co-edits, and revoke blocks a new exchange", async ({
