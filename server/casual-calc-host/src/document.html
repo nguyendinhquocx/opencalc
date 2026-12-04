@@ -104,8 +104,13 @@
   </div>
 </dialog>
 
+<script type="module" src="/editor/embed-beacon.js?v=1"></script>
 <script type="module">
   import { applySheetLocale, currentSheetLocale, sheetMessage } from "/editor/sheet.i18n.js";
+  // Kaneo embed beacon (SPEC-2026-12-04 Revision 1 T-r3): the hello listener
+  // lives in the module above; these calls report the definitive outcomes of
+  // the session fetch below. Both are silent unless Kaneo gated this page.
+  import { embedBeaconNotFound, embedBeaconRoute, embedBeaconUnknown, isValidDocumentSession } from "/editor/embed-beacon.js?v=1";
 
   let locale = currentSheetLocale();
   applySheetLocale(locale);
@@ -168,21 +173,54 @@
   // on a failed response throws at module top level, and the page then sits at
   // "connecting…" forever with the real reason only in devtools.
   let session;
+  let definitiveNotFound = false;
   try {
+    // Nothing is confirmed until the session answers: keep the hello reply
+    // silent so a fast handshake can never pin an unverified URL (review B2).
+    embedBeaconUnknown();
+    // Only server-issued 16-hex IDs identify Sheet documents. A malformed or
+    // bearer-shaped path is an unknown route, not proof that the saved file
+    // was deleted; do not turn its inevitable 404 into a restore reset.
+    if (!/^[0-9a-f]{16}$/i.test(id)) throw new Error("invalid document id");
     const response = await fetch(`/api/documents/${id}/session?name=${encodeURIComponent(name)}`);
     if (!response.ok) {
       status.textContent = text("document.openError", { status: response.status });
+      // A definitive refusal (unknown id): Kaneo treats this as "the restored
+      // document no longer exists" and resets its frame to the app root. Any
+      // other status (expired grant, 429, 5xx) is NOT proof the document is
+      // gone — fall back to unknown so a transient failure never wipes the
+      // persisted deep link (review B3).
+      if (response.status === 404) {
+        definitiveNotFound = true;
+        embedBeaconNotFound();
+      } else embedBeaconUnknown();
       throw new Error(`session ${response.status}`);
     }
     session = await response.json();
+    // A 200 alone is not proof that this is a usable/open document. Never
+    // persist the route until the host returned the complete session envelope
+    // (review S3); malformed JSON/session stays unknown and cannot overwrite
+    // a previously valid restore target.
+    if (!isValidDocumentSession(session, id, location.href)) {
+      embedBeaconUnknown();
+      throw new Error("invalid document session response");
+    }
   } catch (why) {
     if (status.textContent === text("document.connecting")) status.textContent = text("document.serverError");
     document.getElementById("title").textContent = text("document.unavailable");
     for (const id of ["share", "download"]) document.getElementById(id).disabled = true;
+    // Network error or malformed body: nothing was confirmed — stay unknown
+    // rather than reporting route/not-found (review B2). Preserve a confirmed
+    // 404 outcome through this catch: the local status error is thrown below
+    // solely to stop the editor boot, but it must remain pending until hello
+    // arrives if the handshake raced this fetch.
+    if (!definitiveNotFound) embedBeaconUnknown();
     throw why;
   }
   const titleEl = document.getElementById("title");
   titleEl.textContent = session.title;
+  // Document confirmed open — reaffirm the URL alongside the hello reply.
+  embedBeaconRoute();
 
   // Role-aware header (docs/104 matrix): an action a role cannot use is
   // *hidden*, not rendered disabled. More remains available to both roles for

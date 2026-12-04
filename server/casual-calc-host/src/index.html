@@ -66,6 +66,11 @@
     <button id="more" type="button" hidden data-i18n="home.more">Tải thêm</button>
   </section>
 </main>
+<!-- Kaneo embed beacon (SPEC-2026-12-04 Revision 1 T-r3): answers the Kaneo
+     shell's handshake with this page's URL so the embedded home list is
+     restored across tab switches and reloads. Inert unless Kaneo framed the
+     page and sent a verified hello; never sends when opened top-level. -->
+<script type="module" src="/editor/embed-beacon.js?v=1"></script>
 <script type="module">
   import { applySheetLocale, currentSheetLocale, sheetMessage } from "/editor/sheet.i18n.js";
 

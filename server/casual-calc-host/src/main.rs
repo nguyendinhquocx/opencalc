@@ -302,10 +302,20 @@ fn meta_path(config: &Config, id: &str) -> Option<PathBuf> {
     doc_path(config, id).map(|p| p.with_extension("json"))
 }
 
+async fn load_meta_checked(config: &Config, id: &str) -> Result<Option<DocumentMeta>, ()> {
+    let Some(path) = meta_path(config, id) else {
+        return Ok(None);
+    };
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| ())
+}
+
 async fn load_meta(config: &Config, id: &str) -> Option<DocumentMeta> {
-    let path = meta_path(config, id)?;
-    let bytes = tokio::fs::read(path).await.ok()?;
-    serde_json::from_slice(&bytes).ok()
+    load_meta_checked(config, id).await.ok().flatten()
 }
 
 /// What a restored store looks like, when it does not look right.
@@ -1216,8 +1226,28 @@ async fn session(
         }
         _ => return crate::auth::unauthorized(),
     };
-    let Some(meta) = load_meta(&config, &id).await else {
+    let Some(document_path) = doc_path(&config, &id) else {
         return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut meta: Option<DocumentMeta> = None;
+    // A missing document is 404 only when BOTH the metadata and the workbook
+    // are confirmed absent (round-8 review). Any other combination — metadata
+    // without workbook, workbook without metadata, ID mismatch, unreadable or
+    // malformed metadata — is store inconsistency, which must look like a
+    // server error so clients never clear a restore target on it.
+    match load_meta_checked(&config, &id).await {
+        Ok(Some(row)) if row.id == id => meta = Some(row),
+        Ok(Some(_)) | Err(()) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(None) => {}
+    }
+    let workbook_exists = match tokio::fs::try_exists(&document_path).await {
+        Ok(exists) => exists,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let meta = match (meta, workbook_exists) {
+        (Some(meta), true) => meta,
+        (None, false) => return StatusCode::NOT_FOUND.into_response(),
+        _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let name = joining.name.unwrap_or_else(|| "Guest".to_owned());
     // `isOwner` drives the shell's UI hints (Share/History are owner-only);
@@ -1742,8 +1772,12 @@ mod endpoint_tests {
     }
 
     fn test_config(share_base: &str) -> Arc<Config> {
+        test_config_with_store(share_base, std::env::temp_dir())
+    }
+
+    fn test_config_with_store(share_base: &str, store: std::path::PathBuf) -> Arc<Config> {
         Arc::new(Config {
-            store: std::env::temp_dir(),
+            store,
             secret: "test-secret".into(),
             internal_base: "http://host:8080".into(),
             max_upload: 1_000_000,
@@ -1757,6 +1791,124 @@ mod endpoint_tests {
             owner_sessions: Arc::new(auth::OwnerSessions::new()),
             login_limiter: Arc::new(auth::LoginLimiter::new()),
         })
+    }
+
+    async fn session_status(
+        app: &axum::Router,
+        id: &str,
+        owner_session: &str,
+    ) -> axum::http::StatusCode {
+        use tower::ServiceExt;
+        app.clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/api/documents/{id}/session"))
+                    .header(
+                        axum::http::header::COOKIE,
+                        format!("{}={owner_session}", auth::OWNER_COOKIE),
+                    )
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+            .status()
+    }
+
+    /// The session endpoint must distinguish a document which is genuinely
+    /// absent (404, safe to clear a persisted embed URL) from a corrupt or
+    /// unreadable store (500, which must preserve the restore target).
+    #[tokio::test]
+    async fn document_session_only_reports_not_found_for_missing_documents() {
+        let dir = std::env::temp_dir().join(format!("opencalc-session-meta-{}", uuid()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let config = test_config_with_store("", dir.clone());
+        let owner_session = config.owner_sessions.create();
+        let app = axum::Router::new()
+            .route("/api/documents/{id}/session", get(session))
+            .with_state(config.clone());
+
+        // No metadata is a definitive missing document only while the workbook
+        // is also absent; see the missing-metadata-with-workbook case below.
+        assert_eq!(
+            session_status(&app, "missing-id", &owner_session).await,
+            StatusCode::NOT_FOUND,
+        );
+
+        // A workbook without metadata is inconsistent too; missing metadata
+        // alone is not proof the user deleted the document.
+        std::fs::write(dir.join("missing-meta.xlsx"), b"xlsx").expect("workbook");
+        assert_eq!(
+            session_status(&app, "missing-meta", &owner_session).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+
+        // Corrupt metadata and an unreadable metadata path are server errors,
+        // not proof that the user deleted the document.
+        std::fs::write(dir.join("bad-json.json"), b"{").expect("bad metadata");
+        std::fs::write(dir.join("bad-json.xlsx"), b"xlsx").expect("workbook");
+        assert_eq!(
+            session_status(&app, "bad-json", &owner_session).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+
+        std::fs::create_dir(dir.join("io-error.json")).expect("metadata directory");
+        std::fs::write(dir.join("io-error.xlsx"), b"xlsx").expect("workbook");
+        assert_eq!(
+            session_status(&app, "io-error", &owner_session).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+
+        // Well-formed metadata naming a different document is store corruption,
+        // not evidence that the requested document was deleted.
+        let mismatched_metadata = DocumentMeta {
+            id: "different-id".into(),
+            title: "Mismatched.xlsx".into(),
+        };
+        std::fs::write(
+            dir.join("mismatched-id.json"),
+            serde_json::to_vec(&mismatched_metadata).expect("metadata JSON"),
+        )
+        .expect("write mismatched metadata");
+        std::fs::write(dir.join("mismatched-id.xlsx"), b"xlsx").expect("workbook");
+        assert_eq!(
+            session_status(&app, "mismatched-id", &owner_session).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+
+        // Metadata without workbook bytes is store inconsistency, not proof
+        // that the user deleted the document (round-8 review).
+        let missing_workbook = DocumentMeta {
+            id: "missing-workbook".into(),
+            title: "Missing.xlsx".into(),
+        };
+        std::fs::write(
+            dir.join("missing-workbook.json"),
+            serde_json::to_vec(&missing_workbook).expect("metadata JSON"),
+        )
+        .expect("write metadata");
+        assert_eq!(
+            session_status(&app, "missing-workbook", &owner_session).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+
+        // A complete document still receives a session.
+        let valid = DocumentMeta {
+            id: "valid-document".into(),
+            title: "Valid.xlsx".into(),
+        };
+        std::fs::write(
+            dir.join("valid-document.json"),
+            serde_json::to_vec(&valid).expect("metadata JSON"),
+        )
+        .expect("write metadata");
+        std::fs::write(dir.join("valid-document.xlsx"), b"xlsx").expect("workbook");
+        assert_eq!(
+            session_status(&app, "valid-document", &owner_session).await,
+            StatusCode::OK,
+        );
+
+        std::fs::remove_dir_all(dir).expect("cleanup temp dir");
     }
 
     /// The share dialog learns the guest base from this endpoint before it
