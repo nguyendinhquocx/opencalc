@@ -27,9 +27,21 @@
   .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
                      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
   #recent { display: grid; gap: .2rem; list-style: none; margin: 0; padding: 0; }
-  .sheet-link { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  .sheet-row { display: flex; align-items: center; gap: .1rem; }
+  .sheet-link { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
                 min-height: 3.25rem; padding: .55rem .7rem; border-radius: .55rem; color: inherit;
                 text-decoration: none; }
+  .sheet-delete { flex: none; color: #757575; padding: .5rem; min-height: 2.75rem; border-radius: .55rem; }
+  .sheet-delete svg { width: 1.1rem; height: 1.1rem; display: block; }
+  .sheet-delete:hover, .sheet-delete:focus-visible { color: #b3261e; background: #f7eceb; }
+  .danger { color: #b3261e; font-weight: 550; }
+  .danger:hover, .danger:focus-visible { background: #f7eceb; }
+  dialog { border: 0; border-radius: .9rem; padding: 1.05rem 1.2rem; width: min(24rem, calc(100vw - 3rem));
+           box-shadow: 0 18px 50px rgb(0 0 0 / .18); }
+  dialog::backdrop { background: rgb(15 15 15 / .32); }
+  .dialog-title { margin: 0 0 .45rem; font-weight: 600; }
+  .dialog-body { margin: 0; color: #444; overflow-wrap: anywhere; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: .4rem; margin-top: 1.05rem; }
   .sheet-title { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
   .modified { flex: none; color: #777; font-size: .85rem; }
   #message { min-height: 1.5rem; margin: .5rem 0; color: #666; }
@@ -66,6 +78,14 @@
     <button id="more" type="button" hidden data-i18n="home.more">Tải thêm</button>
   </section>
 </main>
+<dialog id="confirm-delete" aria-labelledby="confirm-delete-title">
+  <p class="dialog-title" id="confirm-delete-title" data-i18n="home.delete">Xoá bảng tính</p>
+  <p class="dialog-body" id="confirm-delete-body"></p>
+  <div class="dialog-actions">
+    <button id="confirm-delete-cancel" type="button" data-i18n="home.cancel">Huỷ</button>
+    <button id="confirm-delete-ok" type="button" class="danger" data-i18n="home.deleteConfirmAction">Xoá</button>
+  </div>
+</dialog>
 <!-- Kaneo embed beacon (SPEC-2026-12-04 Revision 1 T-r3): answers the Kaneo
      shell's handshake with this page's URL so the embedded home list is
      restored across tab switches and reloads. Inert unless Kaneo framed the
@@ -98,6 +118,8 @@
 
   function addRow(doc) {
     const row = document.createElement("li");
+    row.className = "sheet-row";
+    row.dataset.id = doc.id;
     const link = document.createElement("a");
     link.className = "sheet-link";
     link.href = `/d/${encodeURIComponent(doc.id)}`;
@@ -109,7 +131,15 @@
     modified.dateTime = new Date(doc.last_modified).toISOString();
     modified.textContent = dateLabel(doc.last_modified);
     link.append(title, modified);
-    row.append(link);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "sheet-delete";
+    const label = sheetMessage("home.delete", locale);
+    remove.title = label;
+    remove.setAttribute("aria-label", `${label}: ${doc.title}`);
+    remove.innerHTML = TRASH_SVG;
+    remove.addEventListener("click", () => confirmDelete(doc, remove));
+    row.append(link, remove);
     recent.append(row);
   }
 
@@ -164,6 +194,52 @@
     applySearch();
   });
   more.addEventListener("click", () => loadDocuments({ append: true }));
+
+  // --- Delete ----------------------------------------------------------------
+  // One trash button per row, one confirm dialog for all of them. The dialog
+  // is the only thing standing between a click and an unrecoverable delete,
+  // so it names the sheet and defaults focus to Cancel — Enter walks away.
+  const TRASH_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l16 0" /><path d="M10 11l0 6" /><path d="M14 11l0 6" /><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12" /><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3" /></svg>`;
+  const dialog = document.getElementById("confirm-delete");
+  const dialogBody = document.getElementById("confirm-delete-body");
+  let pendingDelete = null;
+  let pendingTrigger = null;
+
+  function confirmDelete(doc, trigger) {
+    pendingDelete = doc.id;
+    pendingTrigger = trigger;
+    dialogBody.textContent = sheetMessage("home.deleteConfirm", locale).replace("{name}", doc.title);
+    dialog.showModal();
+  }
+
+  document.getElementById("confirm-delete-cancel").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {
+    pendingDelete = null;
+    pendingTrigger?.focus();
+    pendingTrigger = null;
+  });
+  document.getElementById("confirm-delete-ok").addEventListener("click", async () => {
+    const id = pendingDelete;
+    if (!id) return;
+    dialog.close();
+    await deleteDocument(id);
+  });
+
+  async function deleteDocument(id) {
+    message.textContent = "";
+    try {
+      const response = await fetch(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (response.status === 401 || response.status === 403) {
+        message.textContent = sheetMessage("home.sessionExpired", locale);
+        return;
+      }
+      if (!response.ok) throw new Error(String(response.status));
+      document.querySelector(`#recent [data-id='${CSS.escape(id)}']`)?.remove();
+      message.textContent = sheetMessage("home.deleted", locale);
+    } catch {
+      message.textContent = sheetMessage("home.deleteError", locale);
+    }
+  }
 
   document.getElementById("new").addEventListener("click", async (event) => {
     const button = event.currentTarget;

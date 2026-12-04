@@ -32,7 +32,7 @@ use std::sync::Arc;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use casual_calc_model::{Id, Sheet, SheetId, Workbook};
 use serde::{Deserialize, Serialize};
@@ -1496,6 +1496,39 @@ async fn rename(
     Json(serde_json::json!({"renamed": updated.id, "title": updated.title})).into_response()
 }
 
+/// Delete a workbook for good — the workbook bytes, the metadata that lists
+/// it, and the version history beside them.
+///
+/// Creation writes the workbook first so a crash leaves an invisible document
+/// rather than a listed one; a delete mirrors that by removing the history
+/// first (the cheapest loss), then the listing, then the bytes. A crash mid
+/// delete therefore leaves at worst an invisible document or a truncated
+/// history — never a listed entry whose bytes are gone. A stranded `.part`
+/// beside them is swept last, because nothing else will ever claim it.
+async fn delete_document(State(config): State<Arc<Config>>, Path(id): Path<String>) -> Response {
+    let Some(book) = doc_path(&config, &id) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(meta) = meta_path(&config, &id) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(versions) = versions_dir(&config, &id) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if load_meta(&config, &id).await.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let _ = tokio::fs::remove_dir_all(versions).await;
+    if tokio::fs::remove_file(meta).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if tokio::fs::remove_file(&book).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let _ = tokio::fs::remove_file(book.with_extension("part")).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
 #[tokio::main]
 async fn main() {
     if std::env::args().any(|a| a == "--healthcheck") {
@@ -1664,6 +1697,7 @@ fn build_router(config: Arc<Config>) -> Router {
             post(upload).layer(axum::extract::DefaultBodyLimit::max(config.max_upload)),
         )
         .route("/api/documents/{id}/rename", post(rename))
+        .route("/api/documents/{id}", delete(delete_document))
         .route(
             "/api/documents/{id}/share",
             post(share::share_create).get(share::share_state),
@@ -2664,5 +2698,7 @@ mod integrity_tests {
 /// server's `SECRET_FILES` for why these are literal.
 const SECRET_FILES: &[&str] = &["OPENCALC_ADMIN_TOKEN_FILE", "OPENCALC_OWNER_SECRET_FILE"];
 
+#[cfg(test)]
+mod document_delete_tests;
 #[cfg(test)]
 mod document_list_tests;

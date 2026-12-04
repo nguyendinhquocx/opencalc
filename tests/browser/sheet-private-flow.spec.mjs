@@ -614,3 +614,34 @@ test("a view grant has no owner/download controls and cannot download the workbo
     await viewContext.close();
   }
 });
+
+test("owner deletes a workbook from home after an explicit confirm", async ({ page }) => {
+  await loginOwner(page);
+  const { id } = await createDocument(page, "delete-me.xlsx");
+  await page.goto(`${HOST}/`);
+  const row = page.locator(`#recent [data-id='${id}']`);
+  await expect(row).toBeVisible();
+  const trash = row.locator(".sheet-delete");
+  const dialog = page.locator("#confirm-delete");
+
+  // Cancel walks away, workbook untouched.
+  await trash.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("delete-me.xlsx");
+  await page.locator("#confirm-delete-cancel").click();
+  await expect(dialog).toBeHidden();
+  await expect(row).toBeVisible();
+
+  // Confirm removes the row and the workbook from the list.
+  await trash.click();
+  await expect(dialog).toBeVisible();
+  await page.locator("#confirm-delete-ok").click();
+  await expect(row).toHaveCount(0);
+  await expect(page.locator("#message")).toContainText("Đã xoá bảng tính.");
+  const remaining = await page.evaluate(async (documentId) => {
+    const response = await fetch("/api/documents?q=delete-me&limit=50");
+    const result = await response.json();
+    return result.documents.some((doc) => doc.id === documentId);
+  }, id);
+  expect(remaining, "a confirmed delete must remove the workbook from the list").toBe(false);
+});
